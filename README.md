@@ -2,181 +2,162 @@
 
 ![Bessemer: Rust HTTP runtime with a Python API](https://raw.githubusercontent.com/CodeHalwell/bessemer/main/docs/assets/bessemer-readme-banner.png)
 
-Bessemer is a Rust HTTP runtime with a Python application API. This checkout
-contains the application runtime, process supervisor and the original M0 performance spike.
-The 1.0 line freezes the public API. Wheels are published for Linux x86_64
-(CPython 3.12, 3.13, 3.14 and free-threaded 3.14t), macOS on Apple Silicon and
-Intel, and Windows x86_64 (CPython 3.12 and 3.13). Linux is the qualified production platform;
-the full specification and formal performance targets have not yet been met.
-See the [changelog](https://github.com/CodeHalwell/bessemer/blob/main/CHANGELOG.md) for what is covered.
+**Build a typed Python API and serve it with a Rust HTTP runtime.** Write
+handlers with decorators, type hints, and ordinary Python functions.
+Bessemer runs the HTTP server and worker supervisor, with native routing,
+input parsing, and JSON encoding on supported request paths.
+
+**Up to 13.15× FastAPI throughput** on one pinned Linux worker in the
+published RC12 benchmark. That result came from a typed path/query route,
+the kind of endpoint you can write in a few lines. [GCP benchmark report](https://github.com/CodeHalwell/bessemer/blob/main/benchmarks/results/2026-11-30/gcp-rc12-published/report.md)
+
+## Quick start
+
+Save this as `app.py`.
+
+```python
+from bessemer import App, Query
+
+app = App(title="Inventory API", docs_url="/docs")
+app.health("/healthz")
+
+
+@app.get("/items/{item_id}")
+async def get_item(item_id: int, quantity: int = Query(1, ge=1, le=100)):
+    return {"item_id": item_id, "quantity": quantity}
+```
+
+Start the server from the same directory with `uvx`. This pins the
+published RC12 release and uses standard CPython 3.13.
+[Install uv](https://docs.astral.sh/uv/getting-started/installation/)
+
+```sh
+uvx --python 3.13 --from 'bessemer==1.0.0rc12' bessemer run app:app \
+  --host 127.0.0.1 --port 8000 --workers 1
+```
+
+In another terminal:
+
+```sh
+curl -fsS 'http://127.0.0.1:8000/items/42?quantity=3'
+```
+
+```json
+{"item_id":42,"quantity":3}
+```
+
+The type hints give the handler integers. The `Query` constraint limits
+quantity to 1–100, and the same route declaration generates an OpenAPI
+schema. Open the bundled reference at `http://127.0.0.1:8000/docs`. The
+runtime serves `/healthz` directly in Rust. [Application API](https://github.com/CodeHalwell/bessemer/blob/main/docs/application-api.md)
 
 ## Performance
 
-The published Bessemer 1.0.0rc12 and 1.0.0rc11 wheels ran against
-FastAPI 0.165.0 on GCP Linux with a dedicated C3 server and a separate
-load generator. The table shows median successful HTTP/1.1 replies per
-second with four pinned workers on CPython 3.14.7 and 3.14.7t.
+On the same GCP server with four pinned workers, median round p99 for
+small JSON was **0.380 ms** on Bessemer and **2.799 ms** on FastAPI.
 
-| Workload | Python | RC12 | RC11 | FastAPI |
-| --- | --- | ---: | ---: | ---: |
-| Small JSON | Standard | 302,827 | 301,319 | 41,588 |
-| Small JSON | Free-threaded | 295,977 | 296,256 | 40,477 |
-| Path and query | Standard | 295,925 | 291,895 | 32,591 |
-| Path and query | Free-threaded | 290,014 | 293,515 | 31,552 |
-| 20-item typed echo | Standard | 143,146 | 142,860 | 24,849 |
-| 20-item typed echo | Free-threaded | 133,594 | 133,600 | 22,505 |
-| 1,000-item typed echo | Standard | 6,713 | 6,556 | 1,784 |
-| 1,000-item typed echo | Free-threaded | 5,981 | 5,983 | 1,748 |
-| 256-model response | Standard | 80,596 | 80,686 | 13,295 |
-| 256-model response | Free-threaded | 69,908 | 70,650 | 9,455 |
+| Four-worker workload | Bessemer RC12 replies/s | FastAPI replies/s | RC12 / FastAPI |
+| --- | ---: | ---: | ---: |
+| Small JSON | 302,827 | 41,588 | 7.28× |
+| Typed path and query | 295,925 | 32,591 | 9.08× |
+| 20-item typed JSON echo | 143,146 | 24,849 | 5.76× |
+| 1,000-item typed JSON echo | 6,713 | 1,784 | 3.75× |
+| 256-model response | 80,596 | 13,295 | 6.06× |
 
-With one worker, RC12 ran small JSON and path/query at 10.48–13.15×
-FastAPI's throughput across both Python builds.
-With four workers and 16 clients, the 1,000-item typed echo's paired p99
-was 18.1% lower on standard Python and 15.2% lower on free-threaded
-Python versus RC11. The full matrix also includes CPU-bound routes,
-256 KiB downloads, and yielding I/O.
+These are medians from the published RC12 Linux x86-64 wheel and FastAPI
+0.165.0 with Uvicorn, uvloop, and httptools. The comparison used standard
+CPython 3.14.7, HTTP/1.1 keep-alive, a GCP C3 server, and a separate load
+generator. The last column uses paired rounds. The four-worker CPU
+checksums ran at 1.04–1.12× FastAPI across both Python builds, and 256 KiB
+downloads were near parity. [Full matrix and sample data](https://github.com/CodeHalwell/bessemer/blob/main/benchmarks/results/2026-11-30/gcp-rc12-published/matrix.md) ·
+[Reproduce the benchmark](https://github.com/CodeHalwell/bessemer/blob/main/benchmarks/results/2026-11-30/gcp-rc12-published/reproduction.md)
 
-- [Published RC12 GCP results and methodology](https://github.com/CodeHalwell/bessemer/blob/main/benchmarks/results/2026-11-30/gcp-rc12-published/report.md)
-- [Earlier RC10 and Axum comparison](https://github.com/CodeHalwell/bessemer/blob/main/benchmarks/results/2026-11-24/gcp-main-678e318/report.md)
+The same study tested the published RC11 wheel and free-threaded Python
+3.14t. Paired p99 for the 1,000-item echo was 18.1% lower on standard
+Python and 15.2% lower on free-threaded Python in RC12 versus RC11.
+[RC12 release comparison](https://github.com/CodeHalwell/bessemer/blob/main/benchmarks/results/2026-11-30/gcp-rc12-published/report.md)
 
-## Run an application
+## Coming from FastAPI
 
-Build requirements: CPython 3.12, 3.13, 3.14 or free-threaded 3.14t and Rust 1.92 or newer. Supervised
-workers run on Linux, macOS and Windows; `--max-rss` is Linux-only.
-The strongest process cleanup guarantees are Linux-specific.
-From this repository:
-
-```sh
-python -m pip install .
-bessemer run examples.basic:app --host 127.0.0.1 --port 8000
-```
+Start with familiar route decorators, `APIRouter`, `Depends`, and
+Pydantic models. `bessemer.FastAPI` is an alias for `bessemer.App`, so
+you can keep those names as you port routes.
 
 ```python
-import asyncio
-from bessemer import App
+from bessemer import APIRouter, Depends, FastAPI
 
-app = App()
-app.health("/healthz")
+app = FastAPI(title="Inventory API", docs_url="/docs")
+router = APIRouter(prefix="/inventory")
 
-@app.get("/items/{item_id}")
-async def read_item(item_id: int, include_deleted: bool = False):
-    await asyncio.sleep(0.001)
-    return {"id": item_id, "include_deleted": include_deleted}
+
+def warehouse() -> str:
+    return "north"
+
+
+@router.get("/items/{item_id}")
+async def get_item(item_id: int, location: str = Depends(warehouse)):
+    return {"item_id": item_id, "warehouse": location}
+
+
+app.include_router(router)
 ```
 
-The server compiles route declarations at startup. Rust handles HTTP routing,
-scalar path/query parsing, JSON parsing and serialization, body limits, admission
-control and request deadlines. A persistent Python worker runs handlers
-and application lifespan on an asyncio event loop: by default Bessemer's own
-loop, written in Rust, on Linux and macOS, and asyncio's loop elsewhere
-(`event_loop="asyncio"` selects asyncio's loop everywhere). Sync handlers use a bounded thread pool. The API supports
-compiled dependencies, constrained inputs, explicit responses, response models,
-OpenAPI 3.1 and optional Pydantic 2.10.6+ validation. Native controls include
-API-key authentication, CORS, host/proxy checks, rate limits, protected metrics
-and redacted access logs.
+Bessemer builds the route table and handler signatures at startup. Rust
+matches the route and handles supported scalar and JSON work. Your handler
+and dependency functions execute in Python, and Pydantic handles model
+validation when the route needs its full semantics. You can mount an ASGI
+app to keep existing routes available while you port others.
+[FastAPI compatibility and porting guide](https://github.com/CodeHalwell/bessemer/blob/main/docs/fastapi-parity.md)
 
-```sh
-bessemer routes examples.basic:app
-bessemer run examples.basic:app --workers 2 --max-body-size 1048576 --max-in-flight 128 \
-  --request-timeout 30 --graceful-timeout 30
-```
+## Run it under load
 
-Supported settings resolve from CLI flags, then `BESSEMER_*` environment variables,
-then `[tool.bessemer]` in `pyproject.toml`, then defaults. See
-[production readiness](https://github.com/CodeHalwell/bessemer/blob/main/docs/production-readiness.md) for the supported surface,
-operational limits and remaining work. The
-[original specification](https://github.com/CodeHalwell/bessemer/blob/main/docs/technical-specification.md) is preserved in the
-repository so it does not depend on a conversation remaining available.
+- **Supervise workers with the server.** `bessemer run` starts worker
+  processes, tracks readiness and heartbeats, restarts failed workers,
+  and drains connections at shutdown. Linux workers can share a listener
+  and balance bursts of new connections. [Worker supervision](https://github.com/CodeHalwell/bessemer/blob/main/docs/supervision.md)
+- **Set limits on in-flight work.** Bound connections, request time, and
+  the memory held by request and response payloads. The runtime also
+  supports native API-key checks, rate limits, and protected metrics.
+  [Production controls](https://github.com/CodeHalwell/bessemer/blob/main/docs/production-controls.md)
+- **Keep long-lived connections in the same app.** Serve HTTP/1.1 and
+  HTTP/2, stream responses or server-sent events, and handle bidirectional
+  WebSockets. The AG-UI adapter supports SSE and a WebSocket transport
+  with live input and cancellation. [AG-UI guide](https://github.com/CodeHalwell/bessemer/blob/main/docs/ag-ui.md)
+
+Linux x86-64 is the qualified production platform. Published wheels cover
+CPython 3.12–3.14 and 3.14t on Linux x86-64, and CPython 3.12–3.13 on
+macOS arm64 and x86-64 and Windows x86-64. Bessemer is a 1.0 release
+candidate with a frozen public API for 1.x. Source builds require Rust
+1.92 or newer. [PyPI release files](https://pypi.org/project/bessemer/1.0.0rc12/) ·
+[Production readiness](https://github.com/CodeHalwell/bessemer/blob/main/docs/production-readiness.md)
+
+## Documentation
 
 - [Application API and production example](https://github.com/CodeHalwell/bessemer/blob/main/docs/application-api.md)
-- [FastAPI parity and porting guide](https://github.com/CodeHalwell/bessemer/blob/main/docs/fastapi-parity.md)
-- [AG-UI SSE and bidirectional WebSocket example](https://github.com/CodeHalwell/bessemer/blob/main/docs/ag-ui.md)
-- [Broad API concurrency comparison](https://github.com/CodeHalwell/bessemer/blob/main/benchmarks/concurrency/README.md)
-- [CPU offload and GPU experiments](https://github.com/CodeHalwell/bessemer/blob/main/docs/cpu-and-gpu.md)
-- [Production cost and capacity](https://github.com/CodeHalwell/bessemer/blob/main/docs/performance-cost.md)
-- [Processes versus free-threaded loops](https://github.com/CodeHalwell/bessemer/blob/main/benchmarks/multicore/README.md)
-- [Worker supervision and operational bounds](https://github.com/CodeHalwell/bessemer/blob/main/docs/supervision.md)
-- [Native security controls, logs and metrics](https://github.com/CodeHalwell/bessemer/blob/main/docs/production-controls.md)
-- [Executed qualification evidence](https://github.com/CodeHalwell/bessemer/blob/main/docs/qualification-results.md)
-- [Changelog](https://github.com/CodeHalwell/bessemer/blob/main/CHANGELOG.md), [releasing](https://github.com/CodeHalwell/bessemer/blob/main/docs/releasing.md) and [security policy](https://github.com/CodeHalwell/bessemer/blob/main/SECURITY.md)
+- [Container deployment and qualification](https://github.com/CodeHalwell/bessemer/blob/main/docs/deployment.md)
+- [Earlier GCP benchmark with native Axum](https://github.com/CodeHalwell/bessemer/blob/main/benchmarks/results/2026-11-24/gcp-main-678e318/report.md)
+- [Workload cost and capacity analysis](https://github.com/CodeHalwell/bessemer/blob/main/docs/performance-cost.md)
+- [Changelog](https://github.com/CodeHalwell/bessemer/blob/main/CHANGELOG.md) ·
+  [Releases](https://github.com/CodeHalwell/bessemer/releases) ·
+  [Security policy](https://github.com/CodeHalwell/bessemer/blob/main/SECURITY.md)
 
-## Container and checks
+## Development
+
+From the checkout, install the native package and run the project checks.
 
 ```sh
-docker build -t bessemer .
-docker run --rm -p 127.0.0.1:8000:8000 bessemer
-```
-
-The example container runs as a non-root user and checks `/healthz`. Replace
-`examples.basic:app` with your application when building your deployment image.
-The supplied image uses Tini to forward termination signals and reap orphaned
-application descendants. Bessemer supervises its worker processes beneath it.
-See [container deployment](https://github.com/CodeHalwell/bessemer/blob/main/docs/deployment.md) for the authenticated example,
-resource limits, read-only filesystem and recorded image qualification.
-TLS can be terminated natively with `--tls-cert` and `--tls-key` (rustls, TLS 1.3
-minimum unless `--tls-min 1.2`), or at an ingress proxy. HTTP/2 is served
-alongside HTTP/1.1 by ALPN over TLS and by prior knowledge on plaintext. Use ingress for
-deployment access controls. The native transport also bounds connections, header-read time, header count/bytes and request-target
-size. The built-in supervisor starts fresh worker processes, monitors their
-event-loop heartbeats, restarts failed workers and enforces a hard shutdown
-deadline. Worker count defaults to the available cgroup CPU quota. Per-worker
-rate limits are process-local; protected metrics currently require `--workers 1`.
-
-For development, install the qualified tools and optional validator, then run:
-
-```sh
-python -m pip install '.[dev,pydantic]'
+uv venv --python 3.13
+source .venv/bin/activate
+uv pip install '.[dev,pydantic]'
 BESSEMER_REQUIRE_NATIVE=1 ./scripts/check.sh
 ```
 
-This runs Rust formatting, Clippy, Rust tests, Python API and real HTTP tests,
-benchmark harness tests, Ruff and shell syntax checks. CI builds and tests installed
-wheels on Linux with CPython 3.12/Pydantic 2.10.6, CPython 3.13 and 3.14 with current
-Pydantic v2, and free-threaded CPython 3.14t.
-`scripts/security-check.sh` audits the installed runtime and locked Rust graph
-using separately installed pinned scanner tools.
-
-## M0 performance spike
-
-This repository contains the M0 throughput spike: compare an Axum JSON handler
-that stays in Rust with an immediately completing Python async handler driven
-by Rust through PyO3. Both use a single-threaded Tokio runtime, the same HTTP
-stack, response shape and Rust JSON serialisation.
-
-For the M0 comparison, build on the server machine and start both modes on the
-same dedicated, pinned core. In this Linux example, replace `192.0.2.10` with
-the server's interface address. The two commands need separate terminals.
-
-```sh
-cargo build --release
-taskset -c 2 target/release/bessemer-m0 rust 192.0.2.10:8000
-taskset -c 2 target/release/bessemer-m0 python 192.0.2.10:8001
-```
-
-On a separate load-generator machine with Python and `oha` 1.16 or later:
-
-```sh
-python3 benchmarks/measure_m0.py http://192.0.2.10:8000/ http://192.0.2.10:8001/
-```
-
-The comparison warms each endpoint for 30 seconds, then alternates five
-60-second HTTP/1.1 keep-alive runs. It verifies the endpoint modes and
-responses, rejects request failures and a spread over 3%, and reports the
-median Python/Rust ratio. Exit status 1 means the ratio is below the 40% stop
-threshold; status 2 means the measurement is invalid. The 60% Tier 1 target
-is reported separately.
-
-For a quick local check, the paired runner starts each server in turn:
-
-```sh
-DURATION=1s CONNECTIONS=25 ./benchmarks/run_m0.sh
-```
-
-Local results and shorter `--warmup`, `--duration` or `--runs` settings are
-exploratory, not the acceptance gate. This spike excludes route compilation,
-dependencies, and the rest of the planned request pipeline. It does not yet
-measure the separate fixed-rate latency scenarios.
+The repository also includes the original M0 experiment comparing a Rust
+handler with a Python handler driven through PyO3. Try its local paired
+runner with `DURATION=1s CONNECTIONS=25 ./benchmarks/run_m0.sh`. This is an
+exploratory smoke run. The formal performance gate remains open.
+[Technical specification](https://github.com/CodeHalwell/bessemer/blob/main/docs/technical-specification.md) ·
+[M0 measurement harness](https://github.com/CodeHalwell/bessemer/blob/main/benchmarks/measure_m0.py)
 
 ## Licence
 
