@@ -12,30 +12,33 @@ See the [changelog](https://github.com/CodeHalwell/bessemer/blob/main/CHANGELOG.
 
 ## Performance
 
-In an eight-workload GCP benchmark, Bessemer at `678e318` was compared with
-RC10, FastAPI on Uvicorn with uvloop and httptools, and native Axum. The
-table shows median successful requests per second over HTTP/1.1 on four
-pinned cores of a C3 server with a separate load generator. The Python
-frameworks used standard CPython 3.14.7.
+The published Bessemer 1.0.0rc12 and 1.0.0rc11 wheels ran against
+FastAPI 0.165.0 on GCP Linux with a dedicated C3 server and a separate
+load generator. The table shows median successful HTTP/1.1 replies per
+second with four pinned workers on CPython 3.14.7 and 3.14.7t.
 
-| Workload | Bessemer | FastAPI | Axum |
-| --- | ---: | ---: | ---: |
-| Small JSON | 251,045 | 43,090 | 248,065 |
-| 20-item typed echo | 146,892 | 25,564 | 86,202 |
-| 1,000-item typed echo | 6,519 | 1,944 | 4,713 |
-| 256-model response | 84,650 | 13,632 | 58,407 |
+| Workload | Python | RC12 | RC11 | FastAPI |
+| --- | --- | ---: | ---: | ---: |
+| Small JSON | Standard | 302,827 | 301,319 | 41,588 |
+| Small JSON | Free-threaded | 295,977 | 296,256 | 40,477 |
+| Path and query | Standard | 295,925 | 291,895 | 32,591 |
+| Path and query | Free-threaded | 290,014 | 293,515 | 31,552 |
+| 20-item typed echo | Standard | 143,146 | 142,860 | 24,849 |
+| 20-item typed echo | Free-threaded | 133,594 | 133,600 | 22,505 |
+| 1,000-item typed echo | Standard | 6,713 | 6,556 | 1,784 |
+| 1,000-item typed echo | Free-threaded | 5,981 | 5,983 | 1,748 |
+| 256-model response | Standard | 80,596 | 80,686 | 13,295 |
+| 256-model response | Free-threaded | 69,908 | 70,650 | 9,455 |
 
-On one core, the small JSON and path/query routes ran 10.63–13.34×
-FastAPI's throughput across both Python modes.
+With one worker, RC12 ran small JSON and path/query at 10.48–13.15×
+FastAPI's throughput across both Python builds.
+With four workers and 16 clients, the 1,000-item typed echo's paired p99
+was 18.1% lower on standard Python and 15.2% lower on free-threaded
+Python versus RC11. The full matrix also includes CPU-bound routes,
+256 KiB downloads, and yielding I/O.
 
-On free-threaded CPython 3.14.7t, Bessemer gained 6.3% over the matched
-RC10 build on the 20-item echo and 9.8% on the 1,000-item echo at four
-cores. The larger echo's p99 latency rose from 4.65 ms to 5.39 ms.
-Across both Python modes, Bessemer and FastAPI handled inline Python
-checksums at similar rates and Axum ran the native checksum at roughly
-10–11.5× Bessemer's throughput. On four cores, all four builds reached
-about 2.53 GiB/s on the 256 KiB download.
-[GCP benchmark methodology and full results](https://github.com/CodeHalwell/bessemer/blob/main/benchmarks/results/2026-11-24/gcp-main-678e318/report.md)
+- [Published RC12 GCP results and methodology](https://github.com/CodeHalwell/bessemer/blob/main/benchmarks/results/2026-11-30/gcp-rc12-published/report.md)
+- [Earlier RC10 and Axum comparison](https://github.com/CodeHalwell/bessemer/blob/main/benchmarks/results/2026-11-24/gcp-main-678e318/report.md)
 
 ## Run an application
 

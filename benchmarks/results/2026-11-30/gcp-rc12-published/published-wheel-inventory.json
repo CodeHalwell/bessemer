@@ -1,0 +1,26 @@
+{
+  "rc12": {
+    "3.14.7": {
+      "wheel": "bessemer-1.0.0rc12-cp314-cp314-manylinux_2_28_x86_64.whl",
+      "wheel_sha256": "17c0ba4f9c80ab89a3cbaad1ce5643e95a30726a7a1d07c0dc504cd5c381317e",
+      "native_sha256": "8a313f4e3e427bc322da0b29490476f7967985e2db756d45729ff1176cefd263"
+    },
+    "3.14.7t": {
+      "wheel": "bessemer-1.0.0rc12-cp314-cp314t-manylinux_2_28_x86_64.whl",
+      "wheel_sha256": "b369ab26e00d16879120b35c40d99f3281682fe180e12bd04ccfa11fdcaf6612",
+      "native_sha256": "325aafd334b00aad373eed000ca05ee71b2456518c5ebdaf8977f962d8ab6df0"
+    }
+  },
+  "rc11": {
+    "3.14.7": {
+      "wheel": "bessemer-1.0.0rc11-cp314-cp314-manylinux_2_28_x86_64.whl",
+      "wheel_sha256": "c9dd0ececcadbceb1688b3e126029b323cc482cf1bc31904220f9fa19bbd3be3",
+      "native_sha256": "917d6536fcf187c53cb1f1e6ed6518e6dfa12a4d09701672b0c818bdd6c9ac19"
+    },
+    "3.14.7t": {
+      "wheel": "bessemer-1.0.0rc11-cp314-cp314t-manylinux_2_28_x86_64.whl",
+      "wheel_sha256": "c6848742aa96ec9d52963e92dbd188f8d19dbcf9a500d5d0ecf1be33f46750e9",
+      "native_sha256": "f23809fe72a6b8d6a8060b6b4395bc5ca3e2e24b8f9857104ef6c3940c661387"
+    }
+  }
+}

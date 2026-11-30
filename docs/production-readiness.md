@@ -39,6 +39,21 @@ Python application routes remain Tier 2. Native health, static documentation and
 native control rejections do not execute a Python handler. The specified Tier 1
 batching/native coroutine path and its performance targets are not qualified.
 
+## 30 November 2026 published RC12 on GCP
+
+The published RC12 and RC11 manylinux wheels ran alongside FastAPI 0.165.0
+on Ubuntu 24.04 x86-64. Standard and free-threaded CPython 3.14.7 both
+qualified all 198 timed and 33 smoke samples. The scored runs served
+75,010,997 timed HTTP 200 replies with zero HTTP or transport failures.
+Every worker passed its readiness probe, and live probes checked GIL
+state, installed native artifacts and matching response bodies.
+
+At four workers and 16 clients, RC12's large typed-echo paired p99 was
+18.1% lower on standard and 15.2% lower on free-threaded Python versus
+RC11. Its paired throughput was 3.75× and 3.40× FastAPI, respectively.
+The formal M0 performance gate remains open.
+[Published-wheel comparison and verified GCP teardown](../benchmarks/results/2026-11-30/gcp-rc12-published/report.md)
+
 ## 30 November 2026 Linux shared-port placement
 
 Supervised Linux workers share per-generation open connection counts. A
