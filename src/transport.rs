@@ -35,6 +35,23 @@ use tokio::{
 #[cfg(test)]
 use tower::ServiceExt;
 
+pub(crate) struct ConnectionSlot {
+    _permit: tokio::sync::OwnedSemaphorePermit,
+    #[cfg(target_os = "linux")]
+    _balance: Option<crate::accept_balance::Connection>,
+}
+
+#[cfg(test)]
+impl From<tokio::sync::OwnedSemaphorePermit> for ConnectionSlot {
+    fn from(permit: tokio::sync::OwnedSemaphorePermit) -> Self {
+        Self {
+            _permit: permit,
+            #[cfg(target_os = "linux")]
+            _balance: None,
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct Limits {
     pub max_connections: usize,
@@ -1207,7 +1224,15 @@ impl Listener {
         }
     }
 
-    async fn accept(&self) -> io::Result<(Connection, std::net::SocketAddr)> {
+    async fn accept(
+        &self,
+        #[cfg(target_os = "linux")] not_before: &mut Option<Instant>,
+    ) -> io::Result<(Connection, std::net::SocketAddr)> {
+        #[cfg(target_os = "linux")]
+        if let Some(deadline) = *not_before {
+            tokio::time::sleep_until(deadline).await;
+            *not_before = None;
+        }
         match self {
             Self::Epoll(listener) => listener
                 .accept()
@@ -1320,6 +1345,7 @@ pub async fn run(
     ready_fd: Option<i64>,
     stop: Stop,
     tls: Option<Arc<crate::tls::Reloadable>>,
+    #[cfg(target_os = "linux")] balance: Option<crate::accept_balance::Worker>,
 ) -> io::Result<()> {
     let permits = Arc::new(Semaphore::new(limits.max_connections));
     let shared_file_chunks = Arc::new(Semaphore::new(limits.max_connections));
@@ -1340,6 +1366,12 @@ pub async fn run(
     #[cfg(not(windows))]
     let wakes: Accepting = ();
     let mut stopped_by = stop_requested(stop, ready_fd.is_some(), wakes)?;
+    #[cfg(target_os = "linux")]
+    let mut balance = balance
+        .map(crate::accept_balance::Worker::register)
+        .transpose()?;
+    #[cfg(target_os = "linux")]
+    let mut accept_not_before = None;
     if let Some(fd) = ready_fd {
         bessemer_ffi::signal_ready(fd)?;
     }
@@ -1352,7 +1384,10 @@ pub async fn run(
             _ = &mut stopped_by => break,
             _ = recycle.notified() => break,
             _ = connections.join_next(), if !connections.is_empty() => continue,
-            result = listener.accept() => result,
+            result = listener.accept(
+                #[cfg(target_os = "linux")]
+                &mut accept_not_before,
+            ) => result,
         };
         let (stream, peer) = match accepted {
             Ok(value) => {
@@ -1418,7 +1453,18 @@ pub async fn run(
             .map(|tls| tokio_rustls::TlsAcceptor::from(tls.current()));
         // Upgraded WebSocket sessions keep a clone of this connection slot.
         let context = crate::websocket::ConnectionContext {
-            _slot: Arc::new(permit),
+            _slot: Arc::new(ConnectionSlot {
+                _permit: permit,
+                #[cfg(target_os = "linux")]
+                _balance: balance.as_mut().map(|worker| {
+                    let now = Instant::now();
+                    let (connection, pause) = worker.admit(now);
+                    if pause {
+                        accept_not_before = Some(now + crate::accept_balance::ACCEPT_PAUSE);
+                    }
+                    connection
+                }),
+            }),
             stop: stop_receiver.clone(),
             _stream: None,
         };
@@ -1503,6 +1549,8 @@ pub async fn run(
             .await;
         }));
     }
+    #[cfg(target_os = "linux")]
+    drop(balance);
     if let Some(reloader) = reloader {
         reloader.abort();
     }
@@ -1663,7 +1711,7 @@ mod tests {
                     || {},
                     Arc::new(Semaphore::new(1)),
                     crate::websocket::ConnectionContext {
-                        _slot: Arc::new(permit),
+                        _slot: Arc::new(permit.into()),
                         stop: stopped,
                         _stream: None,
                     },
@@ -1831,6 +1879,8 @@ mod tests {
             limits,
             None,
             Stop::Socket(server_end),
+            None,
+            #[cfg(target_os = "linux")]
             None,
         ));
         (address, stop, server)

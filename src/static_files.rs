@@ -1527,7 +1527,7 @@ mod tests {
         let (file, metadata) = open_regular(&path).unwrap();
         let shared = OpenFiles::new(1).share(file, &metadata).unwrap();
         let connection = Arc::new(Semaphore::new(1)).try_acquire_owned().unwrap();
-        let chunks = FileChunks::new(Arc::new(Semaphore::new(0)), Arc::new(connection));
+        let chunks = FileChunks::new(Arc::new(Semaphore::new(0)), Arc::new(connection.into()));
         let budget = ByteBudget::new(data.len());
         let mut response = Response::new(Body::empty());
         FileBody::attach(&mut response, shared, 0, data.len() as u64, Some(chunks));

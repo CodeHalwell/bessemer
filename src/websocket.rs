@@ -66,7 +66,7 @@ const CLOSE_WAIT: Duration = Duration::from_secs(5);
 /// its connection slot and observes server shutdown.
 #[derive(Clone)]
 pub(crate) struct ConnectionContext {
-    pub(crate) _slot: Arc<tokio::sync::OwnedSemaphorePermit>,
+    pub(crate) _slot: Arc<crate::transport::ConnectionSlot>,
     pub(crate) stop: watch::Receiver<bool>,
     /// For a handler on an HTTP/2 stream: its admission to the connection,
     /// and the stream counted as open so the connection is not closed as

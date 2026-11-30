@@ -97,6 +97,7 @@ class _Child:
     self_draining: bool = False
     # The worker reported it stopped accepting, so a stop reached it.
     stop_acknowledged: bool = False
+    balance_row: int | None = None
 
 
 def _worker_interpreter() -> tuple[str, dict[str, str]]:
@@ -136,6 +137,7 @@ class _Slot:
     retiring: list[_Child] = field(default_factory=list)
     failures: int = 0
     next_start: float = 0.0
+    balance_rows: tuple[int, int] = (0, 1)
 
 
 class Supervisor:
@@ -169,7 +171,14 @@ class Supervisor:
         # A directory workers put first on sys.path, ahead of the cwd, so they
         # import the script app.run() was called from even outside the cwd.
         self.import_path = import_path
-        self._slots = [_Slot() for _ in range(self.workers)]
+        self._slots = [
+            _Slot(balance_rows=(2 * index, 2 * index + 1))
+            for index in range(self.workers)
+        ]
+        self._balance = None
+        self._coordinate_accepts = (
+            sys.platform == "linux" and command is None and 1 < self.workers <= 256
+        )
         self._selector = selectors.DefaultSelector()
         self._listener: socket.socket | None = None
         self._stopping = False
@@ -285,8 +294,16 @@ class Supervisor:
             cls._signal(child, _SIGKILL)
         return child.process.poll()
 
-    def _spawn(self) -> _Child:
+    def _spawn(self, balance_row: int | None = None) -> _Child:
         assert self._listener is not None
+        balance_args = []
+        worker_fds = ()
+        if balance_row is not None:
+            assert self._balance is not None
+            self._balance.clear_slot(balance_row)
+            balance_fd = self._balance.fd
+            balance_args = ["--accept-balance", str(balance_fd), str(balance_row)]
+            worker_fds = (balance_fd,)
         try:
             read_fd, write_fd = os.pipe()
         except OSError as error:
@@ -315,7 +332,7 @@ class Supervisor:
         else:
             ready_handle = write_fd
             platform = {
-                "pass_fds": (listener_handle, write_fd),
+                "pass_fds": (listener_handle, write_fd, *worker_fds),
                 "start_new_session": True,
             }
         server = {name: self.settings[name] for name in SERVER_DEFAULTS}
@@ -343,6 +360,7 @@ class Supervisor:
                     str(os.getpid()),
                     "--settings",
                     json.dumps(server, separators=(",", ":")),
+                    *balance_args,
                 ],
                 env=environment,
                 **platform,
@@ -355,7 +373,7 @@ class Supervisor:
             raise
         finally:
             os.close(write_fd)
-        child = _Child(process, read_fd, self.clock())
+        child = _Child(process, read_fd, self.clock(), balance_row=balance_row)
         try:
             if _WINDOWS:
                 # select() takes only sockets there: control pipes are read
@@ -434,8 +452,18 @@ class Supervisor:
         worker is that slot's failure: it is retried with the usual backoff
         and budget, and the workers already serving are left alone.
         """
+        row = None
+        if self._balance is not None:
+            occupied = {
+                child.balance_row
+                for child in (slot.active, slot.pending, *slot.retiring)
+                if child is not None
+            }
+            # A replacement and its draining predecessor must never write the
+            # same row. An unreaped process can still own one after SIGKILL.
+            row = next((row for row in slot.balance_rows if row not in occupied), None)
         try:
-            return self._spawn()
+            return self._spawn(row)
         except _SpawnFailed as failure:
             error = failure.error
             slot.failures += 1
@@ -449,6 +477,13 @@ class Supervisor:
             )
             self._count_failure(slot, replacement=replacement)
             return None
+
+    def _clear_reaped_balance(self, child: _Child) -> None:
+        if child.balance_row is not None:
+            assert child.process.returncode is not None
+            assert self._balance is not None
+            self._balance.clear_slot(child.balance_row)
+            child.balance_row = None
 
     def _healthy(self, child: _Child) -> bool:
         return (
@@ -568,6 +603,7 @@ class Supervisor:
                     self._failed(slot, child, reason=reason)
                     self._signal(child, signal.SIGTERM)
                 if returncode is not None:
+                    self._clear_reaped_balance(child)
                     # Very short max-request cycles may exit before the parent
                     # has consumed their readiness byte.
                     self._read_control(child)
@@ -643,6 +679,8 @@ class Supervisor:
                         # stuck I/O). Keep polling it with the retiring
                         # workers instead of stopping the healthy ones.
                         slot.retiring.append(child)
+                    else:
+                        self._clear_reaped_balance(child)
                     self._failed(
                         slot,
                         child,
@@ -666,6 +704,7 @@ class Supervisor:
                     self._rolling_slot = None
             for child in list(slot.retiring):
                 if self._poll(child) is not None:
+                    self._clear_reaped_balance(child)
                     self._close_ready(child)
                     slot.retiring.remove(child)
                 elif (
@@ -805,6 +844,13 @@ class Supervisor:
     def run(self, *, install_signal_handlers: bool = True) -> int:
         try:
             self._listener = _listen(self.settings["host"], self.settings["port"])
+            if self._coordinate_accepts:
+                try:
+                    from . import _native
+
+                    self._balance = _native._AcceptBalance(2 * self.workers)
+                except (ImportError, OSError) as error:
+                    _LOG.info("worker connection balancing unavailable: %s", error)
             _LOG.info(
                 "listening address=%s workers=%s event_loop=%s",
                 self._listener.getsockname(),
@@ -838,6 +884,7 @@ class Supervisor:
             raise
         finally:
             self._shutdown()
+            self._balance = None
             self._restore_signals()
             self._selector.close()
             if self._listener is not None:

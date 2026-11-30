@@ -3,6 +3,9 @@
 
 use std::{io, net::TcpListener};
 
+#[cfg(target_os = "linux")]
+pub mod accept_balance;
+
 /// Inherited handles arrive from Python as integers: file descriptors on
 /// POSIX, and SOCKET or HANDLE values on Windows.
 pub type RawHandle = i64;
