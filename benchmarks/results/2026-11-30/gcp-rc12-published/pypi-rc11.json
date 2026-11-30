@@ -1,0 +1,29 @@
+{
+  "info": {
+    "version": "1.0.0rc11"
+  },
+  "urls": [
+    {
+      "filename": "bessemer-1.0.0rc11-cp314-cp314-manylinux_2_28_x86_64.whl",
+      "packagetype": "bdist_wheel",
+      "yanked": false,
+      "url": "https://files.pythonhosted.org/packages/22/2a/72c22399d140af8ac9e17182815fecd65b91449237f0133ef5485e9f544a/bessemer-1.0.0rc11-cp314-cp314-manylinux_2_28_x86_64.whl",
+      "digests": {
+        "blake2b_256": "222a72c22399d140af8ac9e17182815fecd65b91449237f0133ef5485e9f544a",
+        "md5": "5209fa4156f4b468ef9c0f1f45f05392",
+        "sha256": "c9dd0ececcadbceb1688b3e126029b323cc482cf1bc31904220f9fa19bbd3be3"
+      }
+    },
+    {
+      "filename": "bessemer-1.0.0rc11-cp314-cp314t-manylinux_2_28_x86_64.whl",
+      "packagetype": "bdist_wheel",
+      "yanked": false,
+      "url": "https://files.pythonhosted.org/packages/39/0f/7053a914294c1f690dcf9984c2a6a2a8ec2b1f63d746f2e3e830aa85adce/bessemer-1.0.0rc11-cp314-cp314t-manylinux_2_28_x86_64.whl",
+      "digests": {
+        "blake2b_256": "390f7053a914294c1f690dcf9984c2a6a2a8ec2b1f63d746f2e3e830aa85adce",
+        "md5": "69259b9cc09e370f98b34ed31e19d922",
+        "sha256": "c6848742aa96ec9d52963e92dbd188f8d19dbcf9a500d5d0ecf1be33f46750e9"
+      }
+    }
+  ]
+}
