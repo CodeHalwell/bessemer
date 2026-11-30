@@ -9,6 +9,16 @@ package). Detailed test evidence for each candidate lives in
 
 ## [Unreleased]
 
+## [1.0.0rc11] - 2026-11-30
+
+### Fixed
+
+- The opt-in Linux `io_uring` backend rechecks outstanding completions
+  after 10 ms without a wake while connections are open. Uploads, streams
+  and WebSockets can continue on kernels that miss deferred notifications.
+- The PyPI project description uses absolute links for the banner,
+  benchmark results and documentation.
+
 ### Performance
 
 - On free-threaded Python, building a model from a typed JSON body no longer

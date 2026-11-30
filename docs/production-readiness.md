@@ -39,6 +39,21 @@ Python application routes remain Tier 2. Native health, static documentation and
 native control rejections do not execute a Python handler. The specified Tier 1
 batching/native coroutine path and its performance targets are not qualified.
 
+## RC11 io_uring recovery and PyPI display
+
+The opt-in Linux backend checks for completions after 10 ms without an
+eventfd wake while connections are open. The timer supplements eventfd
+notifications. The default backend is epoll.
+The README uses absolute HTTPS URLs for the PyPI description.
+
+On the fix commit `eb06eca`, the new Rust regression timed out against the
+previous implementation and passed with the fix on Linux 7.0 ARM64. All 14
+io_uring tests and the full installed-wheel project check passed locally.
+The installed CPython 3.12 and 3.13 wheels each passed all 111 event-loop
+tests. On the affected Ubuntu runner image, the Linux Rust-loop jobs and
+the forced-asyncio job passed with the real io_uring backend active. The
+source distribution passed `twine check --strict` with the updated README.
+
 ## 23 November 2026: free-threaded typed bodies and model responses
 
 The [RC10 GCP report](../benchmarks/results/2026-11-23/rc10-gcp-python314/report.md)
