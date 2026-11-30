@@ -54,6 +54,35 @@ tests. On the affected Ubuntu runner image, the Linux Rust-loop jobs and
 the forced-asyncio job passed with the real io_uring backend active. The
 source distribution passed `twine check --strict` with the updated README.
 
+## 30 November 2026 Linux worker scaling and typed echo
+
+The owned JSON encoder now retains up to 64 KiB for the next response
+when the current output fits within that limit. It skips allocating a
+replacement scratch buffer for larger outputs. The previous growth
+allowance made the 60,403-byte typed-echo response allocate a replacement
+that the retention check immediately discarded.
+
+The [GCP comparison](../benchmarks/results/2026-11-30/linux-scaling-tail/report.md)
+qualified 396 timed samples with zero HTTP or transport errors on standard
+and free-threaded Python 3.14.7. For the four-worker, 16-client large echo,
+p99 was effectively flat on standard Python versus RC11 and improved 5.3%
+at the paired median on free-threaded Python. The candidate delivered
+3.16× and 3.30× FastAPI's throughput for the workload.
+
+Separate RC11 controls exposed two contributors to the scaling results.
+At an average of 64 clients per worker, JSON throughput scaled 2.70×
+and 2.94× from one to four workers. With only 16 total large-echo
+connections, uneven worker ownership contributed to higher tail latency.
+Four independently supervised ports with four connections each reduced
+p99 from 5.22 to 3.04 ms on standard Python and from 4.42 to 3.34 ms on
+free-threaded Python. The controls used closed-loop HTTP/1.1 on one
+cloud host pair. The remaining four-worker CPU overhead and a
+production shared-port balancing policy remain open.
+
+The installed Linux x86_64 candidate wheel passed the full source and
+installed-package check on each Python build, including the active
+io_uring integration test.
+
 ## 23 November 2026: free-threaded typed bodies and model responses
 
 The [RC10 GCP report](../benchmarks/results/2026-11-23/rc10-gcp-python314/report.md)
