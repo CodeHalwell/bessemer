@@ -143,15 +143,21 @@ pub fn encode_plain_vec(value: &Bound<'_, PyAny>, max_bytes: usize) -> Option<Ve
 }
 
 /// Hand the encoded buffer to the caller and leave the scratch space a new one
-/// sized for the next response of this length. When the buffer is much larger
-/// than its contents (it was grown for an earlier, bigger response) the bytes
-/// are copied out instead, so a small body never pins a large allocation.
+/// sized for the next response of this length, up to the retained limit.
+/// When the buffer is much larger than its contents (it was grown for an
+/// earlier, bigger response) the bytes are copied out instead, so a small
+/// body never pins a large allocation.
 pub(crate) fn take_output(out: &mut Vec<u8>) -> Vec<u8> {
     let len = out.len();
     if out.capacity() > len * 2 + 64 {
         return out.clone();
     }
-    std::mem::replace(out, Vec::with_capacity(len + len / 8 + 16))
+    let capacity = if len <= RETAINED_CAPACITY {
+        (len + len / 8 + 16).min(RETAINED_CAPACITY)
+    } else {
+        0
+    };
+    std::mem::replace(out, Vec::with_capacity(capacity))
 }
 
 /// Run `encode` on `value` with the shared scratch buffers, returning
@@ -1493,6 +1499,7 @@ impl<'py> Sink for PySink<'py> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pyo3::types::PyString;
 
     /// Short decimals are converted without the general parser. Every one
     /// must come out as the same double, bit for bit, that parser gives.
@@ -1786,6 +1793,27 @@ codecs.register_error('strict', handler)
                     }
                 }
             }
+        });
+    }
+
+    #[test]
+    fn owned_encoding_retains_room_for_responses_near_the_limit() {
+        Python::attach(|py| {
+            let length = RETAINED_CAPACITY - 4096;
+            let value = PyString::new(py, &"x".repeat(length - 2));
+            let first = encode_plain_vec(value.as_any(), length).unwrap();
+            assert_eq!(first.len(), length);
+            assert_eq!(retained().0, RETAINED_CAPACITY);
+            assert_eq!(encode_plain_vec(value.as_any(), length), Some(first));
+            assert_eq!(retained().0, RETAINED_CAPACITY);
+
+            let length = RETAINED_CAPACITY + 1;
+            let value = PyString::new(py, &"x".repeat(length - 2));
+            assert_eq!(
+                encode_plain_vec(value.as_any(), length).unwrap().len(),
+                length
+            );
+            assert_eq!(retained().0, 0);
         });
     }
 
