@@ -1,0 +1,7 @@
+phase,python,workers,route,framework,round,connections,qualified,qualification_reasons,ok_rps,p99_ms,http_200,server_cpu,client_cpu,worker_sockets,port_established,complete_socket_pool,worker_socket_spread,worker_cpu_ticks,worker_user_us_per_reply,worker_system_us_per_reply,worker_total_us_per_reply,leader_cpu_us_per_reply,host_idle_jiffies,host_user_jiffies,host_system_jiffies,host_irq_jiffies,host_softirq_jiffies,host_steal_jiffies,host_net_rx,host_net_tx
+1,3.14.7t,4,bytes,candidate,1,16,True,,9789.17713751804,3.025889,39186,0.207,0.237,4 3 4 5,16,True,2,73 38 60 74,18.884295,43.638034,62.522329,0.510386,1266,64,142,0,123,0,475713,187641
+1,3.14.7t,4,bytes,candidate,2,16,True,,10375.107109223945,2.93321,41536,0.225,0.251,4 4 4 4,16,True,0,73 73 72 45,19.741911,43.576656,63.318567,0.240755,1246,79,150,0,133,0,521079,168197
+1,3.14.7t,4,bytes,candidate,3,16,True,,10372.730077590539,3.163379,41531,0.218,0.238,5 3 4 4,16,True,2,69 69 43 87,18.058799,46.471311,64.53011,0.240784,1243,67,158,0,123,0,499221,188283
+1,3.14.7t,4,bytes,main,1,16,True,,10117.710809509323,3.56001,40502,0.228,0.232,3 3 3 7,16,True,4,61 62 63 77,18.517604,46.417461,64.935065,0.0,1243,69,155,0,143,0,518522,194445
+1,3.14.7t,4,bytes,main,2,16,True,,10305.26872661696,3.821139,41249,0.227,0.247,7 4 3 2,16,True,5,83 64 63 49,16.727678,46.061723,62.789401,0.0,1250,68,164,0,134,0,507149,185629
+1,3.14.7t,4,bytes,main,3,16,True,,10370.674053450042,3.712329,41510,0.228,0.248,5 6 3 2,16,True,4,73 71 73 54,18.308841,46.976632,65.285473,0.481812,1243,70,166,0,130,0,503398,169496
