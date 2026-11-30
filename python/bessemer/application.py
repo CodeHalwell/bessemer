@@ -2443,6 +2443,11 @@ class App(Router):
                 # descriptor; the server closes that copy once it has its own,
                 # so a draining worker stops holding the socket open.
                 own_listener=own_listener and listener_fd is not None,
+                accept_balance=(
+                    getattr(self, "_accept_balance", None)
+                    if own_listener and listener_fd is not None
+                    else None
+                ),
                 ready_fd=_native_handle(ready_fd),
                 max_requests=max_requests,
                 controls=self._export_settings(),

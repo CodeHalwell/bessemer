@@ -914,6 +914,8 @@ mod tests {
             None,
             Stop::Socket(server_end),
             Some(config),
+            #[cfg(target_os = "linux")]
+            None,
         ));
         // The certificate a fresh connection is shown.
         let presented = || {
@@ -1000,6 +1002,8 @@ mod tests {
             None,
             Stop::Socket(server_end),
             Some(config),
+            #[cfg(target_os = "linux")]
+            None,
         ));
         let name = rustls::pki_types::ServerName::try_from("localhost").unwrap();
         let tcp = tokio::net::TcpStream::connect(address).await.unwrap();

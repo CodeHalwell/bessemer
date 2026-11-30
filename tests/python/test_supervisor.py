@@ -537,6 +537,31 @@ class QuotaTests(unittest.TestCase):
 
 @unittest.skipUnless(os.name == "posix", "requires inherited POSIX file descriptors")
 class SupervisorTests(unittest.TestCase):
+    def test_accept_balance_rows_are_reused_only_after_reaping(self):
+        supervisor = Supervisor("normal", DEFAULTS | {"workers": 2})
+        self.addCleanup(supervisor._selector.close)
+        supervisor._balance = Mock()
+        slot = supervisor._slots[0]
+
+        def spawn(row):
+            return _Child(Mock(returncode=None), -1, 0, balance_row=row)
+
+        with patch.object(supervisor, "_spawn", side_effect=spawn):
+            first = slot.active = supervisor._start(slot)
+            replacement = slot.pending = supervisor._start(slot, replacement=True)
+            self.assertEqual((first.balance_row, replacement.balance_row), (0, 1))
+
+            slot.active, slot.pending = replacement, None
+            slot.retiring.append(first)
+            self.assertIsNone(supervisor._start(slot).balance_row)
+            supervisor._balance.clear_slot.assert_not_called()
+
+            first.process.returncode = 0
+            supervisor._clear_reaped_balance(first)
+            slot.retiring.remove(first)
+            supervisor._balance.clear_slot.assert_called_once_with(0)
+            self.assertEqual(supervisor._start(slot).balance_row, 0)
+
     def test_self_drain_keeps_first_deadline_and_prevents_promotion(self):
         supervisor = Supervisor(
             "normal", DEFAULTS | {"workers": 1, "worker_timeout": 0}

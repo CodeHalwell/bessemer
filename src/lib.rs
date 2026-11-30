@@ -10,6 +10,8 @@ macro_rules! diagnostic {
     };
 }
 
+#[cfg(target_os = "linux")]
+mod accept_balance;
 mod adaptive;
 mod bridge;
 mod invoker;
@@ -2032,7 +2034,7 @@ fn native_lanes(py: Python<'_>, dispatch: Py<PyAny>) -> PyResult<(bridge::Lanes,
 }
 
 #[pyfunction]
-#[pyo3(signature = (routes, dispatch, host, port, *, max_body_size=1_048_576, max_in_flight=None, request_timeout=30.0, graceful_timeout=30.0, max_response_size=4_194_304, max_request_bytes_in_flight=33_554_432, max_response_bytes_in_flight=33_554_432, max_connections=1024, header_timeout=10.0, max_headers=64, max_header_size=32768, max_request_target_size=8192, min_send_rate=240, listener_fd=None, ready_fd=None, max_requests=0, controls=None, shutdown_fd=None, tls_cert=None, tls_key=None, tls_min="1.3", http="auto", tls_client_ca=None, tls_client_crl=None, tls_ocsp_response=None, tls_client_auth="required", tls_reload_interval=60.0, websocket_compression="none", max_upload_size=0, max_upload_bytes_in_flight=4_294_967_296, upload_dir=None, event_loop=None, io_backend="epoll", own_listener=false))]
+#[pyo3(signature = (routes, dispatch, host, port, *, max_body_size=1_048_576, max_in_flight=None, request_timeout=30.0, graceful_timeout=30.0, max_response_size=4_194_304, max_request_bytes_in_flight=33_554_432, max_response_bytes_in_flight=33_554_432, max_connections=1024, header_timeout=10.0, max_headers=64, max_header_size=32768, max_request_target_size=8192, min_send_rate=240, listener_fd=None, ready_fd=None, max_requests=0, controls=None, shutdown_fd=None, tls_cert=None, tls_key=None, tls_min="1.3", http="auto", tls_client_ca=None, tls_client_crl=None, tls_ocsp_response=None, tls_client_auth="required", tls_reload_interval=60.0, websocket_compression="none", max_upload_size=0, max_upload_bytes_in_flight=4_294_967_296, upload_dir=None, event_loop=None, io_backend="epoll", own_listener=false, accept_balance=None))]
 #[allow(clippy::too_many_arguments)]
 fn serve(
     py: Python<'_>,
@@ -2074,7 +2076,25 @@ fn serve(
     event_loop: Option<Bound<'_, PyAny>>,
     io_backend: &str,
     own_listener: bool,
+    accept_balance: Option<(i64, usize)>,
 ) -> PyResult<()> {
+    #[cfg(target_os = "linux")]
+    let balance = accept_balance
+        .map(|(fd, slot)| {
+            if listener_fd.is_none() || !own_listener || ready_fd.is_none() {
+                return Err(PyValueError::new_err(
+                    "connection balancing needs a supervised listener",
+                ));
+            }
+            accept_balance::Worker::inherited(fd, slot).map_err(PyErr::from)
+        })
+        .transpose()?;
+    #[cfg(not(target_os = "linux"))]
+    if accept_balance.is_some() {
+        return Err(PyValueError::new_err(
+            "connection balancing is only available on Linux",
+        ));
+    }
     if io_backend != "epoll" && io_backend != "io_uring" {
         return Err(PyValueError::new_err(
             "io_backend must be 'epoll' or 'io_uring'",
@@ -2305,6 +2325,8 @@ fn serve(
                 ready_fd,
                 stop,
                 tls,
+                #[cfg(target_os = "linux")]
+                balance,
             )
             .await
         };
@@ -2363,6 +2385,8 @@ fn multi_thread_runtime() -> std::io::Result<tokio::runtime::Runtime> {
 
 #[pymodule]
 fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    #[cfg(target_os = "linux")]
+    module.add_class::<accept_balance::AcceptBalance>()?;
     module.add_function(wrap_pyfunction!(serve, module)?)?;
     module.add_function(wrap_pyfunction!(_set_parent_death_signal, module)?)?;
     module.add_function(wrap_pyfunction!(_parse_json, module)?)?;

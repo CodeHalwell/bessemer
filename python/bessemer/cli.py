@@ -219,7 +219,9 @@ def main(argv: list[str] | None = None) -> int:
     worker.add_argument("--worker-count", type=int, required=True)
     worker.add_argument("--parent-pid", type=int, required=True)
     worker.add_argument("--settings", required=True)
+    worker.add_argument("--accept-balance", type=int, nargs=2, help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
+    balance_fd = None
     try:
         if args.command == "run":
             _target_parts(args.app)
@@ -249,6 +251,17 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 os.set_inheritable(args.listener_fd, False)
                 os.set_inheritable(args.ready_fd, False)
+            if args.accept_balance is not None:
+                fd, row = args.accept_balance
+                if (
+                    sys.platform != "linux"
+                    or fd < 0
+                    or row < 0
+                    or fd in (args.listener_fd, args.ready_fd)
+                ):
+                    raise ValueError("invalid worker connection balance descriptor")
+                os.set_inheritable(fd, False)
+                balance_fd = fd
         app = load_app(args.app)
         if args.command == "routes":
             for route in app._export_routes():
@@ -267,6 +280,8 @@ def main(argv: list[str] | None = None) -> int:
             # The supervisor handed this process the listening descriptor as a
             # bare number, so the server closes its copy once it has its own.
             app._supervised_listener = True
+            if balance_fd is not None:
+                app._accept_balance = (balance_fd, args.accept_balance[1])
             app.run(**settings, listener_fd=args.listener_fd, ready_fd=args.ready_fd)
     except (Exception, KeyboardInterrupt) as error:  # noqa: BLE001 -- CLI reports application failures.
         if isinstance(error, KeyboardInterrupt):
@@ -277,4 +292,7 @@ def main(argv: list[str] | None = None) -> int:
         ):
             return 78  # EX_CONFIG: retrying the same invalid application will not help.
         return 1
+    finally:
+        if balance_fd is not None:
+            os.close(balance_fd)
     return 0

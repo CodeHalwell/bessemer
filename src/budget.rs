@@ -155,7 +155,7 @@ pub(crate) struct FileChunks(Arc<FileChunkPools>);
 struct FileChunkPools {
     local: Arc<Semaphore>,
     shared: Arc<Semaphore>,
-    _connection: Arc<OwnedSemaphorePermit>,
+    _connection: Arc<crate::transport::ConnectionSlot>,
 }
 
 /// Keeps the connection admitted even if a read is finishing after disconnect.
@@ -167,7 +167,10 @@ pub(crate) struct FileChunk {
 pub(crate) type FileChunkWait = Option<Pin<Box<dyn Future<Output = FileChunk> + Send>>>;
 
 impl FileChunks {
-    pub(crate) fn new(shared: Arc<Semaphore>, connection: Arc<OwnedSemaphorePermit>) -> Self {
+    pub(crate) fn new(
+        shared: Arc<Semaphore>,
+        connection: Arc<crate::transport::ConnectionSlot>,
+    ) -> Self {
         Self(Arc::new(FileChunkPools {
             local: Arc::new(Semaphore::new(2)),
             shared,
@@ -248,7 +251,7 @@ mod file_chunk_tests {
         let shared = Arc::new(Semaphore::new(1));
         let file_chunks = || {
             let admitted = connections.clone().try_acquire_owned().unwrap();
-            FileChunks::new(shared.clone(), Arc::new(admitted))
+            FileChunks::new(shared.clone(), Arc::new(admitted.into()))
         };
         let first = file_chunks();
         let second = file_chunks();

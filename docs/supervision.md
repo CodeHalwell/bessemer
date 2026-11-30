@@ -92,6 +92,16 @@ workers that never become ready; the heartbeat deadline detects a blocked Python
 event loop. A failed or closed control channel also triggers recovery, even when
 heartbeat monitoring is disabled.
 
+On Linux, ready workers share their active connection counts. After accepting
+a connection, a worker with more open connections than a peer can defer its
+next accept for one millisecond to give that peer a turn. Each worker starts
+with four turns per burst and earns more as the least-loaded peer's pool
+grows, up to 32 turns. Larger pools allow a small difference in connection
+counts before a worker yields. The allowance resets after 25 ms without an
+admission. The same listener carries the backlog across reloads, with each
+replacement counted separately from its draining predecessor. An established
+connection continues on the worker that accepted it.
+
 Unexpected exits, lost control channels, and stalled heartbeats share a per-slot
 restart budget and bounded exponential backoff. A worker must demonstrate 30
 seconds of healthy heartbeat before its prior failure count can reset. Readiness

@@ -9,6 +9,24 @@ package). Detailed test evidence for each candidate lives in
 
 ## [Unreleased]
 
+## [1.0.0rc12] - 2026-11-30
+
+### Fixed
+
+- Supervised Linux workers sharing a listener balance incoming HTTP
+  connections during bursts. Each generation keeps separate connection
+  counts through rolling reloads.
+
+### Performance
+
+- Retain the JSON encoder scratch buffer for responses up to 64 KiB,
+  avoiding a replacement allocation on large typed echoes.
+- Skip the per-reply request counter when request-count recycling is
+  disabled.
+
+See the [Linux benchmark report](benchmarks/results/2026-11-30/linux-shared-port/report.md)
+for results on standard and free-threaded Python 3.14.
+
 ## [1.0.0rc11] - 2026-11-30
 
 ### Fixed

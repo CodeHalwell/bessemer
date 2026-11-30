@@ -39,6 +39,34 @@ Python application routes remain Tier 2. Native health, static documentation and
 native control rejections do not execute a Python handler. The specified Tier 1
 batching/native coroutine path and its performance targets are not qualified.
 
+## 30 November 2026 Linux shared-port placement
+
+Supervised Linux workers share per-generation open connection counts. A
+worker that is ahead of an accepting peer can briefly pause before the
+next accept. The pause budget grows as the least-loaded peer accepts
+connections. Admission uses the existing connection permits. TLS,
+HTTP/2, streaming, and upgraded WebSockets retain their connection
+count until transport cleanup. The supervisor clears a dead
+generation's record after reaping it.
+
+When request-count recycling is off, HTTP/1.1 skips a per-reply atomic
+increment. In the 256-client census on both Python builds, four-worker
+JSON and path/query CPU per reply stayed within 0.5% of main. The
+largest worker socket spread was four connections with the revised
+policy and 38 on main. The fresh GCP pair qualified 396 timed samples
+with zero HTTP or transport errors. With four workers and 16 clients,
+large typed-echo p99 fell 15.7% on standard Python and 10.8% on
+free-threaded Python at the paired median. Throughput for this workload
+was 3.44× and 3.33× FastAPI, respectively. The
+[GCP report](../benchmarks/results/2026-11-30/linux-shared-port/report.md)
+records round-level timing and worker lifecycle evidence.
+
+The four-worker system CPU cost remains open. Native health shows the
+increase without Python execution. At matched JSON goodput the extra
+system CPU time was 1.17–1.47 µs per reply on the tested GCP guest.
+The default epoll benchmark and the opt-in io_uring measurements are
+reported separately. Formal M0 performance acceptance remains open.
+
 ## RC11 io_uring recovery and PyPI display
 
 The opt-in Linux backend checks for completions after 10 ms without an

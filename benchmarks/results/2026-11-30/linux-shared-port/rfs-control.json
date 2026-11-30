@@ -1,0 +1,604 @@
+{
+  "steering_observed_during_treatment": true,
+  "active_rps_wakes": 615172,
+  "off_rps_wakes": [
+    0,
+    0
+  ],
+  "measured": {
+    "zzx-rfs1-off": [
+      {
+        "route": "native",
+        "round": 0,
+        "rps": 79925.891654236,
+        "p99_ms": 1.19202,
+        "cpu_us_per_reply": {
+          "user": 1.9069770349945916,
+          "system": 7.815479651617179
+        },
+        "established_by_worker": [
+          73,
+          46,
+          82,
+          55
+        ],
+        "nic_deltas": {
+          "rx_bytes": 48710954,
+          "tx_bytes": 101500728,
+          "rx_packets": 321191,
+          "tx_packets": 320680
+        },
+        "per_cpu_deltas": {
+          "cpu0": {
+            "net_rx": 109223,
+            "net_tx": 8,
+            "softirq_jiffies": 55,
+            "received_rps_wakes": 0
+          },
+          "cpu1": {
+            "net_rx": 130500,
+            "net_tx": 9,
+            "softirq_jiffies": 64,
+            "received_rps_wakes": 0
+          },
+          "cpu2": {
+            "net_rx": 131878,
+            "net_tx": 15,
+            "softirq_jiffies": 59,
+            "received_rps_wakes": 0
+          },
+          "cpu3": {
+            "net_rx": 142015,
+            "net_tx": 16,
+            "softirq_jiffies": 67,
+            "received_rps_wakes": 0
+          }
+        },
+        "observed_thread_migration_lower_bound": 7
+      },
+      {
+        "route": "json",
+        "round": 0,
+        "rps": 79924.79171829319,
+        "p99_ms": 1.298149,
+        "cpu_us_per_reply": {
+          "user": 6.190382396803511,
+          "system": 6.252911511922739
+        },
+        "established_by_worker": [
+          51,
+          59,
+          83,
+          63
+        ],
+        "nic_deltas": {
+          "rx_bytes": 47747165,
+          "tx_bytes": 105192132,
+          "rx_packets": 321162,
+          "tx_packets": 320650
+        },
+        "per_cpu_deltas": {
+          "cpu0": {
+            "net_rx": 116035,
+            "net_tx": 22,
+            "softirq_jiffies": 52,
+            "received_rps_wakes": 0
+          },
+          "cpu1": {
+            "net_rx": 130992,
+            "net_tx": 25,
+            "softirq_jiffies": 58,
+            "received_rps_wakes": 0
+          },
+          "cpu2": {
+            "net_rx": 129016,
+            "net_tx": 29,
+            "softirq_jiffies": 55,
+            "received_rps_wakes": 0
+          },
+          "cpu3": {
+            "net_rx": 135293,
+            "net_tx": 46,
+            "softirq_jiffies": 51,
+            "received_rps_wakes": 0
+          }
+        },
+        "observed_thread_migration_lower_bound": 11
+      },
+      {
+        "route": "native",
+        "round": 1,
+        "rps": 79916.9749503548,
+        "p99_ms": 1.2925499999999999,
+        "cpu_us_per_reply": {
+          "user": 3.9069703476578495,
+          "system": 5.81357187731488
+        },
+        "established_by_worker": [
+          67,
+          58,
+          58,
+          73
+        ],
+        "nic_deltas": {
+          "rx_bytes": 48720200,
+          "tx_bytes": 101621849,
+          "rx_packets": 321249,
+          "tx_packets": 320737
+        },
+        "per_cpu_deltas": {
+          "cpu0": {
+            "net_rx": 104325,
+            "net_tx": 22,
+            "softirq_jiffies": 32,
+            "received_rps_wakes": 0
+          },
+          "cpu1": {
+            "net_rx": 135818,
+            "net_tx": 19,
+            "softirq_jiffies": 34,
+            "received_rps_wakes": 0
+          },
+          "cpu2": {
+            "net_rx": 133093,
+            "net_tx": 10,
+            "softirq_jiffies": 30,
+            "received_rps_wakes": 0
+          },
+          "cpu3": {
+            "net_rx": 138267,
+            "net_tx": 17,
+            "softirq_jiffies": 35,
+            "received_rps_wakes": 0
+          }
+        },
+        "observed_thread_migration_lower_bound": 10
+      },
+      {
+        "route": "json",
+        "round": 1,
+        "rps": 79919.0923146058,
+        "p99_ms": 1.365139,
+        "cpu_us_per_reply": {
+          "user": 6.219780151087525,
+          "system": 6.157269797810263
+        },
+        "established_by_worker": [
+          84,
+          52,
+          50,
+          70
+        ],
+        "nic_deltas": {
+          "rx_bytes": 47761469,
+          "tx_bytes": 105325736,
+          "rx_packets": 321258,
+          "tx_packets": 320746
+        },
+        "per_cpu_deltas": {
+          "cpu0": {
+            "net_rx": 111809,
+            "net_tx": 19,
+            "softirq_jiffies": 24,
+            "received_rps_wakes": 0
+          },
+          "cpu1": {
+            "net_rx": 134908,
+            "net_tx": 36,
+            "softirq_jiffies": 22,
+            "received_rps_wakes": 0
+          },
+          "cpu2": {
+            "net_rx": 129825,
+            "net_tx": 19,
+            "softirq_jiffies": 24,
+            "received_rps_wakes": 0
+          },
+          "cpu3": {
+            "net_rx": 128320,
+            "net_tx": 16,
+            "softirq_jiffies": 19,
+            "received_rps_wakes": 0
+          }
+        },
+        "observed_thread_migration_lower_bound": 7
+      }
+    ],
+    "zzx-rfs2-on": [
+      {
+        "route": "native",
+        "round": 0,
+        "rps": 79930.30532573741,
+        "p99_ms": 1.29835,
+        "cpu_us_per_reply": {
+          "user": 4.626980926209034,
+          "system": 5.158458465030341
+        },
+        "established_by_worker": [
+          70,
+          66,
+          73,
+          47
+        ],
+        "nic_deltas": {
+          "rx_bytes": 48708674,
+          "tx_bytes": 101506792,
+          "rx_packets": 321176,
+          "tx_packets": 320665
+        },
+        "per_cpu_deltas": {
+          "cpu0": {
+            "net_rx": 133383,
+            "net_tx": 10,
+            "softirq_jiffies": 14,
+            "received_rps_wakes": 37565
+          },
+          "cpu1": {
+            "net_rx": 157995,
+            "net_tx": 26,
+            "softirq_jiffies": 12,
+            "received_rps_wakes": 35853
+          },
+          "cpu2": {
+            "net_rx": 153825,
+            "net_tx": 13,
+            "softirq_jiffies": 10,
+            "received_rps_wakes": 38268
+          },
+          "cpu3": {
+            "net_rx": 159692,
+            "net_tx": 22,
+            "softirq_jiffies": 13,
+            "received_rps_wakes": 40643
+          }
+        },
+        "observed_thread_migration_lower_bound": 10
+      },
+      {
+        "route": "json",
+        "round": 0,
+        "rps": 79931.50892694718,
+        "p99_ms": 1.34713,
+        "cpu_us_per_reply": {
+          "user": 5.90905680198094,
+          "system": 6.628148370475976
+        },
+        "established_by_worker": [
+          72,
+          52,
+          60,
+          72
+        ],
+        "nic_deltas": {
+          "rx_bytes": 47747180,
+          "tx_bytes": 105218230,
+          "rx_packets": 321166,
+          "tx_packets": 320654
+        },
+        "per_cpu_deltas": {
+          "cpu0": {
+            "net_rx": 140261,
+            "net_tx": 10,
+            "softirq_jiffies": 46,
+            "received_rps_wakes": 38179
+          },
+          "cpu1": {
+            "net_rx": 156090,
+            "net_tx": 22,
+            "softirq_jiffies": 49,
+            "received_rps_wakes": 36691
+          },
+          "cpu2": {
+            "net_rx": 157341,
+            "net_tx": 21,
+            "softirq_jiffies": 45,
+            "received_rps_wakes": 38865
+          },
+          "cpu3": {
+            "net_rx": 150360,
+            "net_tx": 15,
+            "softirq_jiffies": 41,
+            "received_rps_wakes": 39210
+          }
+        },
+        "observed_thread_migration_lower_bound": 10
+      },
+      {
+        "route": "native",
+        "round": 1,
+        "rps": 79947.37936156227,
+        "p99_ms": 1.191899,
+        "cpu_us_per_reply": {
+          "user": 4.1570294430205665,
+          "system": 5.594799024817154
+        },
+        "established_by_worker": [
+          53,
+          70,
+          60,
+          73
+        ],
+        "nic_deltas": {
+          "rx_bytes": 48720576,
+          "tx_bytes": 101622245,
+          "rx_packets": 321256,
+          "tx_packets": 320744
+        },
+        "per_cpu_deltas": {
+          "cpu0": {
+            "net_rx": 133559,
+            "net_tx": 22,
+            "softirq_jiffies": 26,
+            "received_rps_wakes": 39017
+          },
+          "cpu1": {
+            "net_rx": 161130,
+            "net_tx": 14,
+            "softirq_jiffies": 27,
+            "received_rps_wakes": 37038
+          },
+          "cpu2": {
+            "net_rx": 157348,
+            "net_tx": 22,
+            "softirq_jiffies": 23,
+            "received_rps_wakes": 39123
+          },
+          "cpu3": {
+            "net_rx": 156775,
+            "net_tx": 24,
+            "softirq_jiffies": 22,
+            "received_rps_wakes": 38473
+          }
+        },
+        "observed_thread_migration_lower_bound": 10
+      },
+      {
+        "route": "json",
+        "round": 1,
+        "rps": 79933.13699156564,
+        "p99_ms": 1.433769,
+        "cpu_us_per_reply": {
+          "user": 6.47131830445208,
+          "system": 6.2524814535768884
+        },
+        "established_by_worker": [
+          66,
+          57,
+          70,
+          63
+        ],
+        "nic_deltas": {
+          "rx_bytes": 47750773,
+          "tx_bytes": 105301889,
+          "rx_packets": 321189,
+          "tx_packets": 320678
+        },
+        "per_cpu_deltas": {
+          "cpu0": {
+            "net_rx": 137171,
+            "net_tx": 12,
+            "softirq_jiffies": 18,
+            "received_rps_wakes": 39457
+          },
+          "cpu1": {
+            "net_rx": 157989,
+            "net_tx": 9,
+            "softirq_jiffies": 19,
+            "received_rps_wakes": 39492
+          },
+          "cpu2": {
+            "net_rx": 160435,
+            "net_tx": 21,
+            "softirq_jiffies": 20,
+            "received_rps_wakes": 37837
+          },
+          "cpu3": {
+            "net_rx": 159803,
+            "net_tx": 29,
+            "softirq_jiffies": 17,
+            "received_rps_wakes": 39461
+          }
+        },
+        "observed_thread_migration_lower_bound": 12
+      }
+    ],
+    "zzx-rfs3-off": [
+      {
+        "route": "native",
+        "round": 0,
+        "rps": 79927.79043603792,
+        "p99_ms": 1.264759,
+        "cpu_us_per_reply": {
+          "user": 4.656599244943371,
+          "system": 5.0003750281271095
+        },
+        "established_by_worker": [
+          66,
+          54,
+          68,
+          68
+        ],
+        "nic_deltas": {
+          "rx_bytes": 48726246,
+          "tx_bytes": 101633930,
+          "rx_packets": 321295,
+          "tx_packets": 320783
+        },
+        "per_cpu_deltas": {
+          "cpu0": {
+            "net_rx": 112735,
+            "net_tx": 21,
+            "softirq_jiffies": 9,
+            "received_rps_wakes": 0
+          },
+          "cpu1": {
+            "net_rx": 135798,
+            "net_tx": 18,
+            "softirq_jiffies": 8,
+            "received_rps_wakes": 0
+          },
+          "cpu2": {
+            "net_rx": 129937,
+            "net_tx": 8,
+            "softirq_jiffies": 6,
+            "received_rps_wakes": 0
+          },
+          "cpu3": {
+            "net_rx": 132334,
+            "net_tx": 23,
+            "softirq_jiffies": 7,
+            "received_rps_wakes": 0
+          }
+        },
+        "observed_thread_migration_lower_bound": 12
+      },
+      {
+        "route": "json",
+        "round": 0,
+        "rps": 79952.6411107277,
+        "p99_ms": 1.29776,
+        "cpu_us_per_reply": {
+          "user": 5.437839864991561,
+          "system": 7.062941433839614
+        },
+        "established_by_worker": [
+          58,
+          66,
+          74,
+          58
+        ],
+        "nic_deltas": {
+          "rx_bytes": 47766872,
+          "tx_bytes": 105337182,
+          "rx_packets": 321298,
+          "tx_packets": 320787
+        },
+        "per_cpu_deltas": {
+          "cpu0": {
+            "net_rx": 117035,
+            "net_tx": 17,
+            "softirq_jiffies": 67,
+            "received_rps_wakes": 0
+          },
+          "cpu1": {
+            "net_rx": 131684,
+            "net_tx": 9,
+            "softirq_jiffies": 65,
+            "received_rps_wakes": 0
+          },
+          "cpu2": {
+            "net_rx": 128291,
+            "net_tx": 25,
+            "softirq_jiffies": 64,
+            "received_rps_wakes": 0
+          },
+          "cpu3": {
+            "net_rx": 131776,
+            "net_tx": 21,
+            "softirq_jiffies": 59,
+            "received_rps_wakes": 0
+          }
+        },
+        "observed_thread_migration_lower_bound": 8
+      },
+      {
+        "route": "native",
+        "round": 1,
+        "rps": 79904.90892764316,
+        "p99_ms": 1.35845,
+        "cpu_us_per_reply": {
+          "user": 4.9696507491982915,
+          "system": 4.688349763394615
+        },
+        "established_by_worker": [
+          66,
+          50,
+          57,
+          83
+        ],
+        "nic_deltas": {
+          "rx_bytes": 48721102,
+          "tx_bytes": 101623121,
+          "rx_packets": 321261,
+          "tx_packets": 320749
+        },
+        "per_cpu_deltas": {
+          "cpu0": {
+            "net_rx": 107732,
+            "net_tx": 11,
+            "softirq_jiffies": 7,
+            "received_rps_wakes": 0
+          },
+          "cpu1": {
+            "net_rx": 133896,
+            "net_tx": 12,
+            "softirq_jiffies": 6,
+            "received_rps_wakes": 0
+          },
+          "cpu2": {
+            "net_rx": 137598,
+            "net_tx": 20,
+            "softirq_jiffies": 7,
+            "received_rps_wakes": 0
+          },
+          "cpu3": {
+            "net_rx": 134417,
+            "net_tx": 18,
+            "softirq_jiffies": 6,
+            "received_rps_wakes": 0
+          }
+        },
+        "observed_thread_migration_lower_bound": 10
+      },
+      {
+        "route": "json",
+        "round": 1,
+        "rps": 79929.19889139818,
+        "p99_ms": 1.341451,
+        "cpu_us_per_reply": {
+          "user": 6.188621687680891,
+          "system": 6.282388682948784
+        },
+        "established_by_worker": [
+          51,
+          65,
+          74,
+          66
+        ],
+        "nic_deltas": {
+          "rx_bytes": 47761276,
+          "tx_bytes": 105324687,
+          "rx_packets": 321261,
+          "tx_packets": 320749
+        },
+        "per_cpu_deltas": {
+          "cpu0": {
+            "net_rx": 114192,
+            "net_tx": 3,
+            "softirq_jiffies": 25,
+            "received_rps_wakes": 0
+          },
+          "cpu1": {
+            "net_rx": 136749,
+            "net_tx": 30,
+            "softirq_jiffies": 25,
+            "received_rps_wakes": 0
+          },
+          "cpu2": {
+            "net_rx": 129875,
+            "net_tx": 26,
+            "softirq_jiffies": 21,
+            "received_rps_wakes": 0
+          },
+          "cpu3": {
+            "net_rx": 130348,
+            "net_tx": 16,
+            "softirq_jiffies": 21,
+            "received_rps_wakes": 0
+          }
+        },
+        "observed_thread_migration_lower_bound": 10
+      }
+    ]
+  }
+}
