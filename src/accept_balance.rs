@@ -53,7 +53,6 @@ impl Worker {
         Ok(OnlineWorker {
             worker: self,
             last_admission: None,
-            last_deferred: None,
             pauses_left: BURST_PAUSES,
         })
     }
@@ -62,21 +61,13 @@ impl Worker {
 pub(crate) struct OnlineWorker {
     worker: Worker,
     last_admission: Option<Instant>,
-    last_deferred: Option<PeerLoad>,
     pauses_left: u8,
-}
-
-#[derive(PartialEq, Eq, Default, Clone, Copy)]
-struct PeerLoad {
-    online: usize,
-    smallest: u32,
-    total: u64,
 }
 
 impl OnlineWorker {
     /// Offer peers a brief turn during the initial burst of a connection pool.
-    /// A peer that stays busy cannot repeatedly delay accepts. The per-burst
-    /// budget also bounds the cost when peer counts change under sustained churn.
+    /// The per-burst budget bounds delays when peers are busy and under
+    /// sustained connection churn.
     pub(crate) fn admit(&mut self, now: Instant) -> (Connection, bool) {
         let table = &self.worker.table;
         let slot = self.worker.slot;
@@ -90,31 +81,14 @@ impl OnlineWorker {
             .is_none_or(|last| now - last >= BURST_IDLE)
         {
             self.pauses_left = BURST_PAUSES;
-            self.last_deferred = None;
         }
         self.last_admission = Some(now);
         if self.pauses_left == 0 {
             return (connection, false);
         }
-        let load = table.peers(slot).fold(
-            PeerLoad {
-                smallest: u32::MAX,
-                ..PeerLoad::default()
-            },
-            |state, count| PeerLoad {
-                online: state.online + 1,
-                smallest: state.smallest.min(count),
-                total: state.total + u64::from(count),
-            },
-        );
-        if active <= load.smallest {
-            self.last_deferred = None;
+        if !table.peers(slot).any(|peer| peer < active) {
             return (connection, false);
         }
-        if self.last_deferred == Some(load) {
-            return (connection, false);
-        }
-        self.last_deferred = Some(load);
         self.pauses_left -= 1;
         (connection, true)
     }
@@ -143,7 +117,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_stalled_peer_can_delay_only_one_accept() {
+    fn a_stalled_peer_cannot_repeat_delays_after_the_burst_budget() {
         let (fd, table) = Table::create(4).unwrap();
         let mut worker = Worker::inherited(fd.as_raw_fd().into(), 0)
             .unwrap()
@@ -154,22 +128,28 @@ mod tests {
             .register()
             .unwrap();
         let now = Instant::now();
-        let (first, pause) = worker.admit(now);
-        assert!(pause);
-        let (second, pause) = worker.admit(now);
-        assert!(!pause);
-        assert_eq!(table.peers(1).collect::<Vec<_>>(), [2]);
+        let held: Vec<_> = (0..=BURST_PAUSES)
+            .map(|index| {
+                let (connection, pause) = worker.admit(now);
+                assert_eq!(pause, index < BURST_PAUSES);
+                connection
+            })
+            .collect();
+        assert_eq!(
+            table.peers(1).collect::<Vec<_>>(),
+            [u32::from(BURST_PAUSES) + 1]
+        );
 
         // Draining makes the worker ineligible, even while its open
         // connections still hold leases.
         drop(worker);
         assert_eq!(table.peers(1).next(), None);
-        drop((first, second, peer));
+        drop((held, peer));
         assert!(table.register(0).is_ok());
     }
 
     #[test]
-    fn a_burst_yields_at_most_four_turns_even_if_peers_stay_active() {
+    fn lower_workers_catch_up_and_a_quiet_acceptor_recovers_the_budget() {
         let (fd, _table) = Table::create(4).unwrap();
         let mut worker = Worker::inherited(fd.as_raw_fd().into(), 0)
             .unwrap()
@@ -185,8 +165,9 @@ mod tests {
             let (connection, pause) = worker.admit(now);
             assert_eq!(pause, index < BURST_PAUSES);
             held.push(connection);
-            held.push(worker.admit(now).0); // Stay ahead of the peer.
-            held.push(peer.admit(now).0);
+            let (connection, pause) = peer.admit(now);
+            assert!(!pause);
+            held.push(connection);
         }
         assert!(worker.admit(now + BURST_IDLE).1);
     }
