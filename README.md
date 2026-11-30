@@ -1,6 +1,6 @@
 # Bessemer
 
-![Bessemer: Rust HTTP runtime with a Python API](docs/assets/bessemer-readme-banner.png)
+![Bessemer: Rust HTTP runtime with a Python API](https://raw.githubusercontent.com/CodeHalwell/bessemer/main/docs/assets/bessemer-readme-banner.png)
 
 Bessemer is a Rust HTTP runtime with a Python application API. This checkout
 contains the application runtime, process supervisor and the original M0 performance spike.
@@ -8,7 +8,7 @@ The 1.0 line freezes the public API. Wheels are published for Linux x86_64
 (CPython 3.12, 3.13, 3.14 and free-threaded 3.14t), macOS on Apple Silicon and
 Intel, and Windows x86_64 (CPython 3.12 and 3.13). Linux is the qualified production platform;
 the full specification and formal performance targets have not yet been met.
-See the [changelog](CHANGELOG.md) for what is covered.
+See the [changelog](https://github.com/CodeHalwell/bessemer/blob/main/CHANGELOG.md) for what is covered.
 
 ## Performance
 
@@ -35,7 +35,7 @@ Across both Python modes, Bessemer and FastAPI handled inline Python
 checksums at similar rates and Axum ran the native checksum at roughly
 10–11.5× Bessemer's throughput. On four cores, all four builds reached
 about 2.53 GiB/s on the 256 KiB download.
-[GCP benchmark methodology and full results](benchmarks/results/2026-11-24/gcp-main-678e318/report.md)
+[GCP benchmark methodology and full results](https://github.com/CodeHalwell/bessemer/blob/main/benchmarks/results/2026-11-24/gcp-main-678e318/report.md)
 
 ## Run an application
 
@@ -81,22 +81,22 @@ bessemer run examples.basic:app --workers 2 --max-body-size 1048576 --max-in-fli
 
 Supported settings resolve from CLI flags, then `BESSEMER_*` environment variables,
 then `[tool.bessemer]` in `pyproject.toml`, then defaults. See
-[production readiness](docs/production-readiness.md) for the supported surface,
+[production readiness](https://github.com/CodeHalwell/bessemer/blob/main/docs/production-readiness.md) for the supported surface,
 operational limits and remaining work. The
-[original specification](docs/technical-specification.md) is preserved in the
+[original specification](https://github.com/CodeHalwell/bessemer/blob/main/docs/technical-specification.md) is preserved in the
 repository so it does not depend on a conversation remaining available.
 
-- [Application API and production example](docs/application-api.md)
-- [FastAPI parity and porting guide](docs/fastapi-parity.md)
-- [AG-UI SSE and bidirectional WebSocket example](docs/ag-ui.md)
-- [Broad API concurrency comparison](benchmarks/concurrency/README.md)
-- [CPU offload and GPU experiments](docs/cpu-and-gpu.md)
-- [Production cost and capacity](docs/performance-cost.md)
-- [Processes versus free-threaded loops](benchmarks/multicore/README.md)
-- [Worker supervision and operational bounds](docs/supervision.md)
-- [Native security controls, logs and metrics](docs/production-controls.md)
-- [Executed qualification evidence](docs/qualification-results.md)
-- [Changelog](CHANGELOG.md), [releasing](docs/releasing.md) and [security policy](SECURITY.md)
+- [Application API and production example](https://github.com/CodeHalwell/bessemer/blob/main/docs/application-api.md)
+- [FastAPI parity and porting guide](https://github.com/CodeHalwell/bessemer/blob/main/docs/fastapi-parity.md)
+- [AG-UI SSE and bidirectional WebSocket example](https://github.com/CodeHalwell/bessemer/blob/main/docs/ag-ui.md)
+- [Broad API concurrency comparison](https://github.com/CodeHalwell/bessemer/blob/main/benchmarks/concurrency/README.md)
+- [CPU offload and GPU experiments](https://github.com/CodeHalwell/bessemer/blob/main/docs/cpu-and-gpu.md)
+- [Production cost and capacity](https://github.com/CodeHalwell/bessemer/blob/main/docs/performance-cost.md)
+- [Processes versus free-threaded loops](https://github.com/CodeHalwell/bessemer/blob/main/benchmarks/multicore/README.md)
+- [Worker supervision and operational bounds](https://github.com/CodeHalwell/bessemer/blob/main/docs/supervision.md)
+- [Native security controls, logs and metrics](https://github.com/CodeHalwell/bessemer/blob/main/docs/production-controls.md)
+- [Executed qualification evidence](https://github.com/CodeHalwell/bessemer/blob/main/docs/qualification-results.md)
+- [Changelog](https://github.com/CodeHalwell/bessemer/blob/main/CHANGELOG.md), [releasing](https://github.com/CodeHalwell/bessemer/blob/main/docs/releasing.md) and [security policy](https://github.com/CodeHalwell/bessemer/blob/main/SECURITY.md)
 
 ## Container and checks
 
@@ -109,7 +109,7 @@ The example container runs as a non-root user and checks `/healthz`. Replace
 `examples.basic:app` with your application when building your deployment image.
 The supplied image uses Tini to forward termination signals and reap orphaned
 application descendants. Bessemer supervises its worker processes beneath it.
-See [container deployment](docs/deployment.md) for the authenticated example,
+See [container deployment](https://github.com/CodeHalwell/bessemer/blob/main/docs/deployment.md) for the authenticated example,
 resource limits, read-only filesystem and recorded image qualification.
 TLS can be terminated natively with `--tls-cert` and `--tls-key` (rustls, TLS 1.3
 minimum unless `--tls-min 1.2`), or at an ingress proxy. HTTP/2 is served
@@ -177,8 +177,8 @@ measure the separate fixed-rate latency scenarios.
 
 ## Licence
 
-Bessemer is licensed under either of [Apache License, Version 2.0](LICENSE-APACHE)
-or [MIT license](LICENSE-MIT), at your option. Unless you explicitly state
+Bessemer is licensed under either of [Apache License, Version 2.0](https://github.com/CodeHalwell/bessemer/blob/main/LICENSE-APACHE)
+or [MIT license](https://github.com/CodeHalwell/bessemer/blob/main/LICENSE-MIT), at your option. Unless you explicitly state
 otherwise, any contribution intentionally submitted for inclusion in Bessemer,
 as defined in the Apache-2.0 licence, is dual licensed as above, without any
 additional terms or conditions.

@@ -4498,7 +4498,10 @@ tasks submitted together with completion processing in one `io_uring_enter`.
 The ring uses `SINGLE_ISSUER | DEFER_TASKRUN | TASKRUN_FLAG`; a pump task on
 the loop's embedded runtime runs the submit/complete cycle and sleeps on an
 eventfd registered with the ring (the ring descriptor itself was not reported
-readable to epoll under `DEFER_TASKRUN` on Linux 6.18). The transport takes
+readable to epoll under `DEFER_TASKRUN` on Linux 6.18). With connections open,
+the pump also checks for completions after 10 ms without a wake. This keeps
+pending I/O moving on kernels that miss deferred eventfd notifications.
+The transport takes
 either listener (`transport::Listener`) and the HTTP/1, HTTP/2, TLS and
 WebSocket paths run unchanged over the io_uring stream. Recv pauses above
 64 KiB of unread input, a write takes at most the room left under 256 KiB

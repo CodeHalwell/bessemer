@@ -29,6 +29,8 @@
 //! during the pump's own `io_uring_enter`, and `IORING_SQ_TASKRUN` is checked
 //! after re-enabling it, so its own completions do not wake it again and no
 //! completion arriving in between is missed.
+//! While connections are open, the pump also checks periodically for
+//! completions in case the kernel misses a deferred eventfd notification.
 //!
 //! Everything runs on the loop's thread. The ring lives in a thread local;
 //! [`Stream`] and [`Listener`] only hold a slot index and generation, so they
@@ -71,6 +73,8 @@ const MAX_OUTPUT: usize = 256 * 1024;
 /// How long a dropped stream keeps sending what was written to it before the
 /// rest is discarded and the connection closed.
 const LINGER: std::time::Duration = std::time::Duration::from_secs(30);
+/// Maximum wait to recheck completions if the kernel misses an eventfd wake.
+const COMPLETION_RECHECK: std::time::Duration = std::time::Duration::from_millis(10);
 /// Submit/complete rounds per pump turn before yielding to other tasks.
 const MAX_ROUNDS: usize = 8;
 /// Submits tried to make room in a full submission queue before the ring is
@@ -840,6 +844,7 @@ impl Drop for PumpGuard {
 async fn pump(eventfd: AsyncFd<OwnedFd>, alive: Arc<AtomicBool>) {
     let _guard = PumpGuard(alive);
     let mut wake: Vec<Waker> = Vec::new();
+    let mut alarm = std::pin::pin!(tokio::time::sleep(std::time::Duration::ZERO));
     loop {
         let mut released = Vec::new();
         let turned = with(|ring| {
@@ -873,12 +878,24 @@ async fn pump(eventfd: AsyncFd<OwnedFd>, alive: Arc<AtomicBool>) {
             }
             Err(_) => return,
         }
-        let deadline = with(|ring| ring.expire_lingering()).ok().flatten();
-        let mut linger = deadline.map(|deadline| Box::pin(tokio::time::sleep_until(deadline)));
+        let deadline = with(|ring| {
+            let linger = ring.expire_lingering();
+            if ring.conns.len() == ring.free.len() {
+                return linger;
+            }
+            // Some kernels stop signaling deferred task work through eventfd
+            // (Linux fix 04fe9aeb4f3c). Keep the readiness path and bound how
+            // long an outstanding recv, send or cancel can wait for a wake.
+            let recheck = tokio::time::Instant::now() + COMPLETION_RECHECK;
+            Some(linger.map_or(recheck, |deadline| deadline.min(recheck)))
+        })
+        .ok()
+        .flatten();
+        if let Some(deadline) = deadline {
+            alarm.as_mut().reset(deadline);
+        }
         std::future::poll_fn(|cx| {
-            if let Some(sleep) = linger.as_mut()
-                && sleep.as_mut().poll(cx).is_ready()
-            {
+            if deadline.is_some() && alarm.as_mut().poll(cx).is_ready() {
                 return Poll::Ready(());
             }
             let kicked = with(|ring| {
@@ -1373,6 +1390,44 @@ mod tests {
             stream.write_all(&buf[..n]).await.unwrap();
         }
         stream.shutdown().await.unwrap();
+    }
+
+    #[test]
+    fn pending_read_completes_without_an_eventfd_wake() {
+        let (armed, ready) = std::sync::mpsc::channel();
+        with_server(
+            |listener| async move {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                with(|ring| ring.ring.submitter().unregister_eventfd())
+                    .unwrap()
+                    .unwrap();
+                tokio::time::timeout(std::time::Duration::from_secs(2), async {
+                    // Send only after the pump has submitted the receive on
+                    // an empty socket, so it needs a new completion wake.
+                    while !with(|ring| {
+                        ring.conns[stream.slot as usize].recv_armed
+                            && ring.ring.submission().is_empty()
+                    })
+                    .unwrap()
+                    {
+                        tokio::task::yield_now().await;
+                    }
+                    armed.send(()).unwrap();
+                    let mut buf = [0; 4];
+                    stream.read_exact(&mut buf).await.unwrap();
+                    assert_eq!(&buf, b"body");
+                })
+                .await
+                .expect("the pump must reap the receive without eventfd");
+            },
+            move |addr| {
+                let mut client = std::net::TcpStream::connect(addr).unwrap();
+                ready
+                    .recv_timeout(std::time::Duration::from_secs(2))
+                    .unwrap();
+                client.write_all(b"body").unwrap();
+            },
+        );
     }
 
     #[test]
