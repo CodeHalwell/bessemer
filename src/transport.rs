@@ -370,8 +370,7 @@ async fn serve_hyper<S>(
                     .headers_mut()
                     .insert(header::CONNECTION, HeaderValue::from_static("close"));
             }
-            let count = completed.fetch_add(1, Ordering::Relaxed) + 1;
-            if max_requests > 0 && count >= max_requests {
+            if max_requests > 0 && completed.fetch_add(1, Ordering::Relaxed) >= max_requests - 1 {
                 recycle.notify_one();
             }
             Ok::<_, std::convert::Infallible>(response)
@@ -1483,8 +1482,10 @@ pub async fn run(
                 let recycle = recycle.clone();
                 let max_requests = limits.max_requests;
                 move || {
-                    let count = completed.fetch_add(1, Ordering::Relaxed) + 1;
-                    if max_requests > 0 && count >= max_requests {
+                    // With recycling disabled, nothing reads the counter.
+                    if max_requests > 0
+                        && completed.fetch_add(1, Ordering::Relaxed) >= max_requests - 1
+                    {
                         recycle.notify_one();
                     }
                 }
