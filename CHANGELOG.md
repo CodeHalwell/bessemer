@@ -9,6 +9,36 @@ package). Detailed test evidence for each candidate lives in
 
 ## [Unreleased]
 
+## [1.0.0rc13] - 2026-12-01
+
+### Fixed
+
+- CPU-backed routes recover from a broken process pool without deadlocking.
+  Concurrent shutdown callers wait for synchronous work to finish. Mutable
+  request defaults are isolated across requests, and native model encoding
+  honours changes to a model's default.
+- HTTP/2 after-response work starts once the transport flushes the response
+  and is cancelled on a reset. Streaming responses keep produced chunks
+  within the worker's response budget or bounded temporary-file storage.
+- On Linux, a fatal `io_uring` pump error wakes listeners so the worker
+  can report it. Orderly teardown drains pending receives before releasing
+  buffer memory. Socket writes also accept contiguous signed-byte buffers.
+- Static files, file responses and ASGI middleware preserve HEAD lengths
+  and use validators from the file actually opened. Mounted apps receive
+  the HTTP version and external path prefix and can finish post-body work.
+- Router lifespan hooks compose with their parent. Injected headers preserve
+  the response class's default status. Explicit CLI options take precedence
+  over invalid environment values.
+- WebSocket JSON reads respect the requested frame mode, and compression
+  respects the client's window size. The AG-UI adapter reports streams
+  that end without a terminal event.
+- OpenTelemetry metrics count spans rejected by the collector. Dropping the
+  last application owner stops the background JWKS refresh.
+- Remote benchmarks clean up only resources they created and build each
+  checkout's wheel in a fresh directory. Frozen container build contexts
+  include both licences. Publication verifies that the release tag points
+  to the tested commit.
+
 ## [1.0.0rc12] - 2026-11-30
 
 ### Fixed

@@ -41,8 +41,8 @@ batching/native coroutine path and its performance targets are not qualified.
 
 ## 1 December 2026 RC12 code review fixes
 
-These changes are in the working tree based on `95e85e1`. The numbers
-correspond to the 1 December repository review.
+Bessemer 1.0.0rc13 includes the 31 fixes from the 1 December review of
+RC12 at `95e85e1`. The numbers below identify the original findings.
 
 | Findings | Change and regression coverage |
 | --- | --- |
@@ -65,9 +65,14 @@ in the seven-test benchmark-script module. The focused Rust run passed 48 tests
 and ignored one opt-in microprofile. Workspace Clippy, Cargo formatting, pinned
 Ruff lint and formatting, and the diff whitespace check passed. The frozen
 container context generated both declared licence entries and matching files.
-The three Linux io_uring regressions passed `cargo check --tests` for
-`x86_64-unknown-linux-gnu`. Linux kernel execution, a live cloud run, the
-full release matrix and performance measurements remain unverified here.
+**Linux verification.** All three io_uring regressions ran on Ubuntu
+with kernel `7.0.0-1020-azure`. The pump failure woke the listener, and both
+idle and pending-receive teardown released their buffer mappings. All three
+passed with zero ignored. [Linux test log](https://github.com/CodeHalwell/bessemer/actions/runs/46682659421/job/142768003196)
+
+The [RC13 pull request](https://github.com/CodeHalwell/bessemer/pull/153)
+tracks the full installed-package suite and release dry run. The GCP
+benchmark results below apply to the published RC12 wheel.
 
 ## 30 November 2026 published RC12 on GCP
 
