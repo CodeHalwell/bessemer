@@ -75,7 +75,10 @@ and passed 19 release, native HTTP, ASGI and streaming tests.
 **Linux verification.** All three io_uring regressions ran on Ubuntu
 with kernel `7.0.0-1020-azure`. The pump failure woke the listener, and both
 idle and pending-receive teardown released their buffer mappings. All three
-passed with zero ignored. [Linux test log](https://github.com/CodeHalwell/bessemer/actions/runs/46682659421/job/142768003196)
+passed with zero ignored. The full installed-wheel suite passed on CPython
+3.12, 3.13, 3.14 and free-threaded 3.14. The 3.13 run collected 1,315 Python
+tests (16 skipped) and 90 benchmark-harness tests (one skipped).
+[Linux test log](https://github.com/CodeHalwell/bessemer/actions/runs/46685782421/job/142779476970)
 
 The [RC13 pull request](https://github.com/CodeHalwell/bessemer/pull/153)
 tracks the full installed-package suite and release dry run. The GCP
