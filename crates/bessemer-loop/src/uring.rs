@@ -231,7 +231,14 @@ impl BufRing {
     /// Free the memory. Only once the kernel can no longer write to it.
     fn release(&mut self) {
         unsafe {
-            libc::munmap(self.entries.cast(), self.entries_len);
+            let _unmap_result = libc::munmap(self.entries.cast(), self.entries_len);
+            #[cfg(test)]
+            assert_eq!(
+                _unmap_result,
+                0,
+                "munmap failed: {}",
+                io::Error::last_os_error()
+            );
             drop(Box::from_raw(std::ptr::slice_from_raw_parts_mut(
                 self.bufs,
                 BUF_COUNT as usize * BUF_SIZE,
@@ -1455,20 +1462,37 @@ mod tests {
 
     #[test]
     fn pump_failure_wakes_the_listener_before_another_accept() {
+        struct AcceptWake(tokio::sync::Notify);
+
+        impl std::task::Wake for AcceptWake {
+            fn wake(self: Arc<Self>) {
+                self.0.notify_one();
+            }
+        }
+
         with_server(
             |listener| async move {
-                tokio::spawn(async {
-                    with(|ring| {
-                        ring.failed = Some(io::Error::other("test failure"));
-                        ring.kick();
-                    })
-                    .unwrap();
-                });
-                let accepted =
-                    tokio::time::timeout(std::time::Duration::from_secs(2), listener.accept())
-                        .await
-                        .unwrap();
-                let err = accepted.err().expect("accept must report the pump failure");
+                let wake = Arc::new(AcceptWake(tokio::sync::Notify::new()));
+                let waker = Waker::from(wake.clone());
+                assert!(
+                    listener
+                        .poll_accept(&mut Context::from_waker(&waker))
+                        .is_pending()
+                );
+                with(|ring| {
+                    ring.failed = Some(io::Error::other("test failure"));
+                    ring.kick();
+                })
+                .unwrap();
+                // Only the registered accept waker can signal this notification.
+                // The timeout can wake its observer without polling accept again.
+                tokio::time::timeout(std::time::Duration::from_secs(2), wake.0.notified())
+                    .await
+                    .expect("the failed pump must wake the pending accept");
+                let Poll::Ready(Err(err)) = listener.poll_accept(&mut Context::from_waker(&waker))
+                else {
+                    panic!("accept must report the pump failure");
+                };
                 assert_eq!(err.to_string(), "io_uring pump stopped: test failure");
                 assert_eq!(err.raw_os_error(), None);
                 assert!(listener.accept().await.is_err());

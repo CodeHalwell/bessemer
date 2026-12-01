@@ -65,6 +65,13 @@ in the seven-test benchmark-script module. The focused Rust run passed 48 tests
 and ignored one opt-in microprofile. Workspace Clippy, Cargo formatting, pinned
 Ruff lint and formatting, and the diff whitespace check passed. The frozen
 container context generated both declared licence entries and matching files.
+
+The full macOS arm64 check before the version bump passed 424 Rust tests
+(two opt-in profiles ignored), 1,289 Python tests (26 skipped) and 87
+benchmark-harness tests (three Linux-only skips). A fresh CPython 3.13
+RC13 wheel reported `1.0.0rc13` in its installed metadata and module
+and passed 19 release, native HTTP, ASGI and streaming tests.
+
 **Linux verification.** All three io_uring regressions ran on Ubuntu
 with kernel `7.0.0-1020-azure`. The pump failure woke the listener, and both
 idle and pending-receive teardown released their buffer mappings. All three
