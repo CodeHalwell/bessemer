@@ -2,9 +2,8 @@
 
 Releases are cut from `main` by merging a version bump. When a push to `main`
 carries a package version that has no `v` tag yet, the
-[release workflow](../.github/workflows/release.yml) builds, re-tests and
-publishes the exact artifacts it tested, then creates the tag and the GitHub
-release on that commit. Pushing a version tag by hand still works.
+[release workflow](../.github/workflows/release.yml) builds and tests the artifacts, reserves the tag on the tested commit,
+publishes to PyPI, then verifies the tag before attaching the GitHub release. Pushing a version tag by hand still works.
 
 ## One-time setup
 
@@ -69,15 +68,14 @@ On a new version, the workflow:
    3.14 and free-threaded 3.14t.
 3. Installs each wheel and runs the full check suite against it.
 4. Waits for approval in the `pypi` environment.
-5. Uploads to PyPI with attestations.
-6. Creates the `vX.Y.Z` tag on the tested commit and the GitHub release with
+5. Reserves the `vX.Y.Z` tag on the tested commit, or verifies the hand-pushed tag, then uploads to PyPI with attestations.
+6. Verifies the tag still points to the tested commit and creates the GitHub release with
    the artifacts, `SHA256SUMS` and the changelog section. The tag is created
    with the workflow's own token, so it does not start a second release run.
 
-If the GitHub release step fails after the PyPI upload, use "Re-run failed
-jobs" on that run: it reuses the same commit and the artifacts already on
-PyPI. Do not push again to retry; a new run for an already uploaded version
-fails at the PyPI step rather than tagging a different commit.
+If publication fails after the tag is reserved, use **Re-run failed jobs**
+on the original run. It retains the tested commit and built distributions.
+A completed PyPI upload stays complete when retrying the GitHub release.
 
 There is no tag to push. A hand-pushed tag is only needed to release a commit
 that is not the tip of `main`; push it before the version reaches `main`, and

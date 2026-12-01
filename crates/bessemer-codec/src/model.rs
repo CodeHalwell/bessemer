@@ -70,19 +70,15 @@ struct Field {
     key_py: Py<PyString>,
     /// Pre-escaped JSON key and colon, with a leading comma for later fields.
     prefix: Vec<u8>,
-    /// An immutable default, used when the key is absent.
+    /// Used when the key is absent.
     default: Option<Default>,
-    /// The default's JSON bytes, written when a validated dict or body lacks
-    /// the key and the field has a default. Compiled once, so the encoder
-    /// never re-formats or re-escapes defaults.
-    default_bytes: Option<Vec<u8>>,
     node: Node,
 }
 
 /// A field default: a shared immutable value, or a mutable one that is
 /// rebuilt fresh (the way Pydantic deep-copies it) for every instance.
 enum Default {
-    Shared(Py<PyAny>),
+    Shared(Py<PyAny>, Vec<u8>),
     Fresh(Py<PyAny>),
 }
 
@@ -375,7 +371,7 @@ fn node(spec: &Bound<'_, PyAny>, depth: usize) -> PyResult<Node> {
                 prefix.push(b':');
                 let inner = node(&field.get_item(3)?, depth + 1)?;
                 let value = has_default.then(|| field.get_item(5)).transpose()?;
-                let (default, default_bytes) = match value {
+                let default = match value {
                     Some(value) => {
                         let mut bytes = Vec::new();
                         if !default_bytes(&inner, &value, &mut bytes) {
@@ -390,11 +386,11 @@ fn node(spec: &Bound<'_, PyAny>, depth: usize) -> PyResult<Node> {
                             // instance; the builder rebuilds one the same way.
                             Default::Fresh(value.unbind())
                         } else {
-                            Default::Shared(value.unbind())
+                            Default::Shared(value.unbind(), bytes)
                         };
-                        (Some(kind), Some(bytes))
+                        Some(kind)
                     }
-                    None => (None, None),
+                    None => None,
                 };
                 fields.push(Field {
                     name: PyString::intern(py, &name).unbind(),
@@ -403,7 +399,6 @@ fn node(spec: &Bound<'_, PyAny>, depth: usize) -> PyResult<Node> {
                     key,
                     prefix,
                     default,
-                    default_bytes,
                     node: inner,
                 });
                 output_keys.push(output_key);
@@ -607,9 +602,11 @@ fn assemble<'py>(
                 continue;
             }
             *slot = Some(match field.default.as_ref() {
-                Some(Default::Shared(value)) => value.bind(py).clone(),
+                Some(Default::Shared(value, _)) => value.bind(py).clone(),
                 // The deep copy Pydantic makes of a mutable default.
-                Some(Default::Fresh(value)) => rebuild(py, value.bind(py))?,
+                Some(Default::Fresh(value)) => py
+                    .import("copy")?
+                    .call_method1(pyo3::intern!(py, "deepcopy"), (value.bind(py),))?,
                 None => return Ok(None),
             });
         }
@@ -767,36 +764,6 @@ fn set_dict(instance: &Bound<'_, PyAny>, values: &Bound<'_, PyAny>) -> PyResult<
         Ok(())
     } else {
         Err(PyErr::fetch(instance.py()))
-    }
-}
-
-/// A fresh copy of a mutable default: new exact lists and dicts, the same
-/// immutable leaves a deep copy would share, in the same order.
-fn rebuild<'py>(py: Python<'py>, value: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
-    if let Ok(dict) = value.cast_exact::<PyDict>() {
-        let fresh = PyDict::new(py);
-        for (key, item) in dict.iter() {
-            let value =
-                if item.is_exact_instance_of::<PyDict>() || item.is_exact_instance_of::<PyList>() {
-                    rebuild(py, &item)?
-                } else {
-                    item
-                };
-            fresh.set_item(key, value)?;
-        }
-        Ok(fresh.into_any())
-    } else if let Ok(list) = value.cast_exact::<PyList>() {
-        let fresh = PyList::empty(py);
-        for item in list.iter() {
-            if item.is_exact_instance_of::<PyDict>() || item.is_exact_instance_of::<PyList>() {
-                fresh.append(rebuild(py, &item)?)?;
-            } else {
-                fresh.append(item)?;
-            }
-        }
-        Ok(fresh.into_any())
-    } else {
-        Ok(value.clone())
     }
 }
 
@@ -2052,10 +2019,13 @@ impl Encoder<'_, '_> {
                     ffi::PyErr_Clear();
                     return Err(Bail);
                 }
-                let Some(bytes) = &field.default_bytes else {
-                    return Err(Bail);
-                };
-                self.out.extend_from_slice(bytes);
+                match &field.default {
+                    Some(Default::Shared(_, bytes)) => self.out.extend_from_slice(bytes),
+                    Some(Default::Fresh(value)) => {
+                        self.node(value.as_ptr(), &field.node, depth + 1)?
+                    }
+                    None => return Err(Bail),
+                }
             } else {
                 self.dict_value(item, &field.node, depth + 1)?;
             }

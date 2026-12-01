@@ -139,7 +139,8 @@ pub(crate) struct Remote {
     /// Bumped whenever the published key set changes, so cached verifications
     /// made with a retired key stop being served.
     generation: AtomicU64,
-    wake: Notify,
+    wake: Arc<Notify>,
+    _stop: tokio::sync::oneshot::Sender<()>,
     last_kid_miss: std::sync::Mutex<Option<Instant>>,
 }
 
@@ -160,10 +161,12 @@ impl Remote {
             }
             None
         };
+        let (stop, stopped) = tokio::sync::oneshot::channel();
         let remote = Arc::new(Self {
             keys: RwLock::new(Arc::new(Vec::new())),
             generation: AtomicU64::new(0),
-            wake: Notify::new(),
+            wake: Arc::new(Notify::new()),
+            _stop: stop,
             last_kid_miss: std::sync::Mutex::new(None),
         });
         let (first, ready) = std::sync::mpsc::channel();
@@ -181,7 +184,13 @@ impl Remote {
                         return;
                     }
                 };
-                runtime.block_on(refresher(weak, target, tls, refresh, algorithms, first));
+                runtime.block_on(async {
+                    tokio::select! {
+                        biased;
+                        _ = stopped => {}
+                        () = refresher(weak, target, tls, refresh, algorithms, first) => {}
+                    }
+                });
             })
             .map_err(|_| "cannot start the JWKS refresher")?;
         match ready.recv_timeout(FETCH_TIMEOUT + Duration::from_secs(1)) {
@@ -338,14 +347,12 @@ async fn refresher(
                 Duration::from_secs(1u64 << failures.min(16).saturating_sub(1)).min(refresh)
             }
         };
+        let wake = strong.wake.clone();
+        drop(strong);
         // A miss while fetching leaves a stored permit, so it is not lost.
         tokio::select! {
             () = tokio::time::sleep(wait) => {}
-            () = strong.wake.notified() => {}
-        }
-        // Only this thread still refers to the key set: its owner is gone.
-        if Arc::strong_count(&strong) == 1 {
-            return;
+            () = wake.notified() => {}
         }
     }
 }
@@ -580,6 +587,27 @@ mod tests {
         std::thread::sleep(Duration::from_millis(100));
         assert_eq!(hits.load(Ordering::SeqCst), 2);
         assert_eq!(remote.generation(), generation);
+    }
+
+    #[test]
+    fn dropping_the_key_set_stops_a_long_interval_refresher() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let port = runtime.block_on(serve(jwks_document(), Arc::default()));
+        let target = Target::parse(&format!("http://127.0.0.1:{port}/keys")).unwrap();
+        let remote = Remote::start(
+            target,
+            None,
+            Duration::from_secs(86400),
+            [Algorithm::RS256].into(),
+        )
+        .unwrap();
+        let wake = Arc::downgrade(&remote.wake);
+        drop(remote);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while wake.strong_count() != 0 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(wake.strong_count(), 0);
     }
 
     #[test]

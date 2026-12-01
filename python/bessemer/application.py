@@ -644,11 +644,7 @@ def _wrap_response_class(
         def response_class(content, **arguments):
             return rendering_class(jsonable(content), **arguments)
 
-    options = (
-        {"status_code": route.status_code}
-        if (route.status_explicit or uses_response)
-        else {}
-    )
+    options = {"status_code": route.status_code} if route.status_explicit else {}
     dump_options = {"by_alias": True} if model_options is None else dict(model_options)
 
     def build(result):
@@ -1071,6 +1067,7 @@ class Router:
             raise RuntimeError("routes cannot change after app.build()")
         if not isinstance(router, Router) or router is self:
             raise TypeError("include_router expects another Router")
+        lifespan = router.lifespan
         if isinstance(router, App):
             # Only its routes and lifespan are included, as for any router.
             dropped = router._application_only()
@@ -1120,15 +1117,8 @@ class Router:
                     and self.redirect_slashes,
                 )
             self._routes.append(_Route(**values))
-        if router._lifespan is not None and (router.on_startup or router.on_shutdown):
-            raise ValueError(
-                "use either lifespan or on_startup/on_shutdown handlers, not both"
-            )
-        if router._lifespan is not None:
-            self._included_lifespans.append(router._lifespan)
-        self._included_lifespans.extend(router._included_lifespans)
-        self.on_startup.extend(router.on_startup)
-        self.on_shutdown.extend(router.on_shutdown)
+        if lifespan is not None:
+            self._included_lifespans.append(lifespan)
 
     def url_path_for(self, name: str, /, **path_params: Any) -> str:
         """Return the path of the route called ``name``, as in FastAPI.
@@ -1919,9 +1909,9 @@ class App(Router):
                     overrides if route.app is None else _overrides(route.app),
                 )
             )
+            if self.root_path and route.kind in ("python", "files"):
+                compiled[-1].declaration["root_path"] = self.root_path
             if route.kind == "python":
-                if self.root_path:
-                    compiled[-1].declaration["root_path"] = self.root_path
                 if not owner.strict_content_type:
                     compiled[-1].declaration["strict_content_type"] = False
                 if (

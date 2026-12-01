@@ -108,6 +108,42 @@ class NamesTests(unittest.TestCase):
 
 
 class OptionsTests(unittest.TestCase):
+    def test_injected_headers_keep_the_response_class_status(self):
+        app = App()
+
+        @app.get("/old", response_class=RedirectResponse)
+        def redirect(response: Response):
+            response.headers["X-Resource"] = "new"
+            return "/new"
+
+        with TestClient(app) as client:
+            reply = client.get("/old", follow_redirects=False)
+            self.assertEqual(reply.status_code, 307)
+            self.assertEqual(reply.headers["location"], "/new")
+            self.assertEqual(reply.headers["x-resource"], "new")
+
+    def test_parent_lifespan_composes_with_router_hooks(self):
+        from contextlib import asynccontextmanager
+
+        events = []
+
+        @asynccontextmanager
+        async def lifespan(app):
+            events.append("parent started")
+            yield
+            events.append("parent stopped")
+
+        app = App(lifespan=lifespan)
+        app.include_router(
+            APIRouter(
+                on_startup=[lambda: events.append("child started")],
+                on_shutdown=[lambda: events.append("child stopped")],
+            )
+        )
+        with TestClient(app):
+            self.assertEqual(events, ["parent started", "child started"])
+        self.assertEqual(events[2:], ["child stopped", "parent stopped"])
+
     def test_route_and_app_openapi_options(self):
         app = App(
             title="Shop",
@@ -1383,6 +1419,10 @@ class ParameterAndFieldParityTests(unittest.TestCase):
                 ],
             )
             seen_states.append((websocket.client_state, websocket.application_state))
+            with self.assertRaises(TypeError):
+                await websocket.receive_json(mode="binary")
+            with self.assertRaises(TypeError):
+                await websocket.receive_json(mode="text")
             bin_msg = await websocket.receive_json(mode="binary")
             txt_msg = await websocket.receive_json(mode="text")
             await websocket.send(
@@ -1401,6 +1441,8 @@ class ParameterAndFieldParityTests(unittest.TestCase):
             self.assertEqual(session.accepted_subprotocol, "chat")
             self.assertEqual(session.headers["x-ws-custom"], "accepted")
             self.assertIn((b"x-ws-custom", b"accepted"), session.extra_headers)
+            session.send_text("{}")
+            session.send_bytes(b"{}")
             session.send_bytes(b'{"a": 1}')
             session.send_text('{"b": 2}')
             self.assertEqual(session.receive_text(), "1:2")
@@ -1501,6 +1543,24 @@ class ParameterAndFieldParityTests(unittest.TestCase):
 
 
 class TutorialRealAppParityTests(unittest.TestCase):
+    def test_sequence_defaults_belong_to_one_request(self):
+        app = App()
+
+        @app.get("/labels")
+        async def labels(
+            tags: set[str] = Query(default=set()),  # noqa: B008
+            nested: list = Header(default=[["initial"]]),  # noqa: B008
+        ):
+            tags.add(str(len(tags)))
+            nested[0].append("added")
+            return [sorted(tags), nested]
+
+        with TestClient(app) as client:
+            for _ in range(2):
+                self.assertEqual(
+                    client.get("/labels").json(), [["0"], [["initial", "added"]]]
+                )
+
     def test_query_and_header_sequences_and_after_validator(self):
         from bessemer import Header
         from pydantic import AfterValidator

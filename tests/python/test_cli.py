@@ -29,7 +29,7 @@ class ConfigTests(unittest.TestCase):
                 ),
                 patch.dict(
                     os.environ,
-                    {"BESSEMER_WORKERS": "3", "BESSEMER_PORT": "9001"},
+                    {"BESSEMER_WORKERS": "invalid", "BESSEMER_PORT": "9001"},
                     clear=True,
                 ),
             ):

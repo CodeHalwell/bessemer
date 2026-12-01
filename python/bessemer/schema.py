@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import enum
 import functools
 import inspect
@@ -1193,10 +1194,8 @@ class _Compiler:
                     )
                 if factory is not None:
                     val = factory()
-                elif isinstance(default_val, list):
-                    return list(default_val)
                 else:
-                    return default_val
+                    return copy.deepcopy(default_val)
             else:
                 val = raw_values
             try:

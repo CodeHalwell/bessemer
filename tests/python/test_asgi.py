@@ -1,7 +1,11 @@
 """Standard ASGI middleware and mounted ASGI applications."""
 
+import asyncio
 import gzip
 import json
+import socket
+import struct
+import threading
 import unittest
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
@@ -416,6 +420,140 @@ def build_mount_app():
 
 
 class ASGIMountTests(unittest.TestCase):
+    def test_disconnect_unwinds_a_partly_sent_mounted_response(self):
+        app = App()
+        app.add_middleware(HeaderMiddleware)
+        waiting, closed = threading.Event(), threading.Event()
+        release = threading.Event()
+        delivered = []
+
+        async def job(scope, receive, send):
+            try:
+                await send({"type": "http.response.start", "status": 200})
+                await send(
+                    {"type": "http.response.body", "body": b"a", "more_body": True}
+                )
+                waiting.set()
+                await asyncio.to_thread(release.wait, 2)
+                for _ in range(1024):
+                    await send(
+                        {
+                            "type": "http.response.body",
+                            "body": b"x" * 8192,
+                            "more_body": True,
+                        }
+                    )
+                await send({"type": "http.response.body", "body": b"b"})
+                delivered.append(True)
+            finally:
+                closed.set()
+
+        app.mount("/job", job)
+        with TestClient(app) as client:
+            with socket.create_connection(
+                ("127.0.0.1", client._port), timeout=2
+            ) as peer:
+                peer.sendall(b"GET /job HTTP/1.1\r\nHost: test\r\n\r\n")
+                self.assertTrue(waiting.wait(2))
+                peer.setsockopt(
+                    socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0)
+                )
+            release.set()
+            self.assertTrue(closed.wait(2))
+            self.assertFalse(delivered)
+
+    def test_asgi_body_is_first_produced_on_transport_demand(self):
+        from bessemer._asgi import call_asgi
+
+        async def check():
+            produced = []
+
+            async def app(scope, receive, send):
+                await send({"type": "http.response.start", "status": 200})
+                for value in (b"first", b"second"):
+                    produced.append(value)
+                    await send(
+                        {"type": "http.response.body", "body": value, "more_body": True}
+                    )
+                await send({"type": "http.response.body", "body": b""})
+
+            response = await call_asgi(app, {"method": "GET"}, b"", demand_body=True)
+            await asyncio.sleep(0)
+            self.assertEqual(produced, [])
+            iterator = response.body_iterator
+            for value in (b"first", b"second"):
+                self.assertEqual(await anext(iterator), value)
+                await asyncio.sleep(0)
+                self.assertEqual(produced[-1], value)
+            self.assertIsNone(await anext(iterator, None))
+            self.assertIsNone(await anext(iterator, None))
+
+        asyncio.run(check())
+
+    def test_head_keeps_known_representation_length_and_omits_unknown(self):
+        app = App()
+        app.add_middleware(HeaderMiddleware)
+        reads = []
+
+        @app.get("/idle")
+        async def idle():
+            async def body():
+                reads.append(True)
+                yield b"data"
+
+            return StreamingResponse(body())
+
+        async def head(scope, receive, send):
+            headers = (
+                [(b"content-length", b"13")] if scope["path"].endswith("/known") else []
+            )
+            await send(
+                {"type": "http.response.start", "status": 200, "headers": headers}
+            )
+            await send({"type": "http.response.body", "body": b""})
+
+        app.mount("/download", head)
+        with TestClient(app) as client:
+            self.assertEqual(
+                client.head("/download/known").headers["content-length"], "13"
+            )
+            self.assertNotIn("content-length", client.head("/download/other").headers)
+            self.assertEqual(client.head("/idle").status_code, 200)
+            self.assertFalse(reads)
+
+    def test_post_body_work_follows_buffered_and_streamed_delivery(self):
+        for stream in (False, True):
+            with self.subTest(stream=stream):
+                self.check_post_body_work(stream)
+
+    def check_post_body_work(self, stream):
+        app = App()
+        release, finished = threading.Event(), threading.Event()
+
+        async def job(scope, receive, send):
+            await send({"type": "http.response.start", "status": 202})
+            if stream:
+                await send(
+                    {"type": "http.response.body", "body": b"a", "more_body": True}
+                )
+            await send({"type": "http.response.body", "body": b"b"})
+            try:
+                await asyncio.to_thread(release.wait, 5)
+                raise ValueError("post-delivery test")
+            finally:
+                finished.set()
+
+        app.mount("/job", job)
+        with TestClient(app, timeout=2) as client:
+            try:
+                response = client.get("/job")
+                self.assertEqual(response.status_code, 202)
+                self.assertEqual(response.content, b"ab" if stream else b"b")
+                self.assertFalse(finished.is_set())
+            finally:
+                release.set()
+            self.assertTrue(finished.wait(2))
+
     @classmethod
     def setUpClass(cls):
         cls.client = TestClient(build_mount_app())
@@ -432,6 +570,7 @@ class ASGIMountTests(unittest.TestCase):
             response.text, "POST path=/raw/a/b root=/raw query=x=1 body=hello"
         )
         self.assertEqual(response.headers["x-raw"], "yes")
+        self.assertEqual(int(response.headers["content-length"]), len(response.content))
         self.assertEqual(response.headers["x-parent"], "1")
 
     def test_every_method_and_the_bare_prefix(self):
@@ -480,6 +619,27 @@ class ASGIMountTests(unittest.TestCase):
 
 @unittest.skipIf(starlette is None, "Starlette is not installed")
 class StarletteInteropTests(unittest.TestCase):
+    def test_prefix_stripping_proxy_preserves_mount_and_wire_path(self):
+        from starlette.applications import Starlette
+        from starlette.responses import JSONResponse
+        from starlette.routing import Route
+
+        async def items(request):
+            return JSONResponse(
+                [request.scope["path"], request.scope["raw_path"].decode()]
+            )
+
+        for middleware in (False, True):
+            app = App(root_path="/api")
+            if middleware:
+                app.add_middleware(HeaderMiddleware)
+            app.mount("/legacy", Starlette(routes=[Route("/items", items)]))
+            with self.subTest(middleware=middleware), TestClient(app) as client:
+                response = client.get("/legacy/items")
+                self.assertEqual(
+                    response.json(), ["/api/legacy/items", "/legacy/items"]
+                )
+
     def test_session_middleware_and_a_mounted_starlette_app(self):
         from starlette.applications import Starlette
         from starlette.middleware.gzip import GZipMiddleware as StarletteGZip

@@ -60,8 +60,9 @@ class ASGIFileResponseTests(unittest.TestCase):
                         )
                         self.assertEqual(response.headers["x-asgi"], "1")
                 head = client.head("/file", headers={"range": "bytes=0-3"})
-                self.assertEqual(head.status_code, 206)
-                self.assertEqual(head.headers["content-range"], "bytes 0-3/13")
+                self.assertEqual(head.status_code, 200)
+                self.assertNotIn("content-range", head.headers)
+                self.assertEqual(head.headers["content-length"], "13")
                 self.assertEqual(head.content, b"")
                 self.assertEqual(client.get("/empty").status_code, 204)
 

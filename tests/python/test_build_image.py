@@ -5,6 +5,7 @@ import hashlib
 import importlib.util
 import io
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -23,6 +24,21 @@ class ImageProvenanceTests(unittest.TestCase):
             path.write_text("fixture")
         for directory in BUILDER.SOURCE_DIRECTORIES:
             (root / directory).mkdir(exist_ok=True)
+
+    def test_frozen_snapshot_includes_declared_distribution_licences(self):
+        root = BUILDER.REPOSITORY
+        licences = tomllib.loads((root / "pyproject.toml").read_text())["project"][
+            "license-files"
+        ]
+        with tempfile.TemporaryDirectory() as base:
+            snapshot = Path(base) / "context"
+            manifest = BUILDER.source_manifest(root, snapshot)
+            paths = {item["path"] for item in manifest["files"]}
+            for name in licences:
+                self.assertIn(name, paths)
+                self.assertEqual(
+                    (snapshot / name).read_bytes(), (root / name).read_bytes()
+                )
 
     def test_source_directory_symlinks_are_rejected_before_reading_outside(self):
         with tempfile.TemporaryDirectory() as base:

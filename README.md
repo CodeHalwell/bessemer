@@ -28,11 +28,11 @@ async def get_item(item_id: int, quantity: int = Query(1, ge=1, le=100)):
 ```
 
 Start the server from the same directory with `uvx`. This pins the
-published RC12 release and uses standard CPython 3.13.
+RC13 release candidate and uses standard CPython 3.13.
 [Install uv](https://docs.astral.sh/uv/getting-started/installation/)
 
 ```sh
-uvx --python 3.13 --from 'bessemer==1.0.0rc12' bessemer run app:app \
+uvx --python 3.13 --from 'bessemer==1.0.0rc13' bessemer run app:app \
   --host 127.0.0.1 --port 8000 --workers 1
 ```
 
@@ -128,7 +128,7 @@ Linux x86-64 is the qualified production platform. Published wheels cover
 CPython 3.12–3.14 and 3.14t on Linux x86-64, and CPython 3.12–3.13 on
 macOS arm64 and x86-64 and Windows x86-64. Bessemer is a 1.0 release
 candidate with a frozen public API for 1.x. Source builds require Rust
-1.92 or newer. [PyPI release files](https://pypi.org/project/bessemer/1.0.0rc12/) ·
+1.92 or newer. [PyPI release files](https://pypi.org/project/bessemer/1.0.0rc13/) ·
 [Production readiness](https://github.com/CodeHalwell/bessemer/blob/main/docs/production-readiness.md)
 
 ## Documentation

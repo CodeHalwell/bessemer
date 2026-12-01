@@ -7,14 +7,14 @@
 //! iterator and its dependency cleanup have actually finished, including after
 //! a client disconnect, an idle timeout or a HEAD request that never polls.
 
+mod storage;
 use crate::budget::ByteBudget;
 use axum::body::Bytes;
 use http_body::{Body as HttpBody, Frame};
 use pyo3::{
     intern,
     prelude::*,
-    pybacked::PyBackedBytes,
-    types::{PyBytes, PyCFunction, PyDict, PyTuple},
+    types::{PyCFunction, PyDict, PyTuple},
 };
 use std::{
     pin::Pin,
@@ -22,19 +22,13 @@ use std::{
     task::{Context, Poll},
     time::Duration,
 };
+pub(crate) use storage::SpillBudget;
+use storage::{Stored, StoredChunk, StreamAdmission};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::Admission;
 
-/// One step of the Python iterator, as `_ResponseStream._next` reports it.
-enum Step {
-    Data(PyBackedBytes),
-    /// The last data; the stream finished its cleanup before reporting it.
-    Last(PyBackedBytes),
-    End,
-}
-
-type Chunk = Result<Step, ()>;
+type Chunk = Result<Option<Stored>, ()>;
 
 /// The response extension carrying an unstarted stream from the worker callback
 /// to the Tokio request task.
@@ -103,20 +97,24 @@ impl Drop for Stream {
     }
 }
 
-/// Read a settled step future: `None` ends the stream, a 1-tuple carries the
-/// last data of a stream that has already finished, bytes are a chunk.
+/// Read a settled producer future. None marks the end of the stream.
 fn read_step(future: &Bound<'_, PyAny>) -> Chunk {
     let value = future
         .call_method0(intern!(future.py(), "result"))
         .map_err(|_| ())?;
+    decode(&value)
+}
+
+fn decode(value: &Bound<'_, PyAny>) -> Chunk {
     if value.is_none() {
-        return Ok(Step::End);
+        return Ok(None);
     }
-    if let Ok(last) = value.cast::<PyTuple>() {
-        let data = last.get_item(0).map_err(|_| ())?;
-        return data.extract().map(Step::Last).map_err(|_| ());
-    }
-    value.extract().map(Step::Data).map_err(|_| ())
+    value
+        .cast::<StoredChunk>()
+        .map_err(|_| ())?
+        .get()
+        .take()
+        .map(Some)
 }
 
 /// The done callback of a step future that was still running when requested.
@@ -152,27 +150,17 @@ fn completion_channel() -> (oneshot::Sender<Chunk>, oneshot::Receiver<Chunk>) {
     oneshot::channel()
 }
 
-fn request_chunk(handle: &Py<PyAny>) -> Requested {
+fn request_chunk(handle: &Py<PyAny>, admission: &Py<StreamAdmission>) -> Requested {
     Python::attach(|py| {
-        let future = match handle.bind(py).call_method0(intern!(py, "next")) {
+        let future = match handle
+            .bind(py)
+            .call_method1(intern!(py, "next_budgeted"), (admission,))
+        {
             Ok(future) => future,
             Err(_) => return Requested::Unavailable,
         };
-        // Chunks already buffered on the loop's own thread come back as bytes,
-        // and the last of them or the end, when nothing runs after it, as a
-        // 1-tuple or None, as a settled step reports them.
-        if future.is_instance_of::<PyBytes>() {
-            return Requested::Ready(future.extract().map(Step::Data).map_err(|_| ()));
-        }
-        if future.is_none() {
-            return Requested::Ready(Ok(Step::End));
-        }
-        if let Ok(last) = future.cast::<PyTuple>() {
-            let data = last.get_item(0);
-            return Requested::Ready(match &data {
-                Ok(data) => data.extract().map(Step::Last).map_err(|_| ()),
-                Err(_) => Err(()),
-            });
+        if future.is_none() || future.is_instance_of::<StoredChunk>() {
+            return Requested::Ready(decode(&future));
         }
         if future
             .call_method0(intern!(py, "done"))
@@ -195,77 +183,58 @@ async fn pump(
     sender: mpsc::Sender<Result<Frame<Bytes>, std::io::Error>>,
     budget: ByteBudget,
     idle: Duration,
-    mut first: Option<Requested>,
+    storage: Py<StreamAdmission>,
 ) {
     let failure = |detail: &str| std::io::Error::other(detail.to_owned());
-    loop {
-        let requested = first
-            .take()
-            .unwrap_or_else(|| request_chunk(&stream.handle));
-        let chunk = match requested {
+    while let Ok(frame) = sender.reserve().await {
+        // Idle iterators hold no byte credit. Under pressure, defer the next
+        // producer call until the channel and the shared budget have room.
+        tokio::select! {
+            permit = budget.wait(1) => drop(permit),
+            () = sender.closed() => break,
+        };
+        let chunk = match request_chunk(&stream.handle, &storage) {
             Requested::Unavailable => {
-                let _ = sender
-                    .send(Err(failure("streaming handler unavailable")))
-                    .await;
+                frame.send(Err(failure("streaming handler unavailable")));
                 break;
             }
             Requested::Ready(chunk) => Ok(Ok(chunk)),
             Requested::Pending(next) => tokio::select! {
                 result = tokio::time::timeout(idle, next) => result,
-                // Client disconnected while Python was producing the chunk.
                 () = sender.closed() => break,
             },
         };
-        let mut last = false;
         let data = match chunk {
-            Ok(Ok(Ok(Step::Data(data)))) => data,
-            Ok(Ok(Ok(Step::Last(data)))) => {
-                // Python has finished the stream; nothing is left to close.
-                stream.finished = true;
-                last = true;
-                data
-            }
-            Ok(Ok(Ok(Step::End))) => {
+            Ok(Ok(Ok(Some(data)))) => data,
+            Ok(Ok(Ok(None))) => {
                 stream.finished = true;
                 break;
             }
             Ok(Ok(Err(()))) => {
-                // The worker has already logged and cleaned up a failed iterator.
                 stream.finished = true;
-                let _ = sender.send(Err(failure("streaming handler failed"))).await;
+                frame.send(Err(failure("streaming handler failed")));
                 break;
             }
             Ok(Err(_)) => {
-                let _ = sender
-                    .send(Err(failure("streaming handler unavailable")))
-                    .await;
+                frame.send(Err(failure("streaming handler unavailable")));
                 break;
             }
             Err(_) => {
-                let _ = sender
-                    .send(Err(failure("streaming response idle timeout")))
-                    .await;
+                frame.send(Err(failure("streaming response idle timeout")));
                 break;
             }
         };
-        if data.is_empty() {
-            if last {
-                break;
-            }
-            continue;
-        }
         let bytes = tokio::select! {
-            result = budget.own_waiting(data) => result,
+            result = data.load(&budget) => result,
             () = sender.closed() => break,
         };
-        let Ok(bytes) = bytes else {
-            let _ = sender
-                .send(Err(failure("chunk exceeds response byte capacity")))
-                .await;
-            break;
-        };
-        if sender.send(Ok(Frame::data(bytes))).await.is_err() || last {
-            break;
+        match bytes {
+            Ok(bytes) if !bytes.is_empty() => frame.send(Ok(Frame::data(bytes))),
+            Ok(_) => {}
+            Err(error) => {
+                frame.send(Err(error));
+                break;
+            }
         }
     }
     drop(stream);
@@ -287,49 +256,21 @@ impl HttpBody for ChannelBody {
 }
 
 /// Start pumping a stream and return the body that delivers its frames.
-pub(crate) fn start(mut stream: Stream, budget: ByteBudget, idle: Duration) -> ChannelBody {
-    // Capacity 1 lets the next chunk be produced while hyper writes this one,
-    // while still bounding retained data to two chunks per stream.
+pub(crate) fn start(
+    stream: Stream,
+    budget: ByteBudget,
+    spill: SpillBudget,
+    idle: Duration,
+) -> ChannelBody {
     let (sender, receiver) = mpsc::channel(1);
-    // The first chunk is requested here rather than by the pump task, so a
-    // chunk the stream has ready (on the loop's own thread, an iterator that
-    // did not suspend) is in the channel when the writer sends the head, and
-    // a stream that ends with it needs no pump at all.
-    let first = request_chunk(&stream.handle);
-    let first = match first {
-        Requested::Ready(Ok(Step::End)) => {
-            stream.finished = true;
-            return ChannelBody(receiver);
-        }
-        Requested::Ready(Ok(step @ (Step::Data(_) | Step::Last(_)))) => {
-            let (data, last) = match step {
-                Step::Data(data) => (data, false),
-                Step::Last(data) => (data, true),
-                Step::End => unreachable!(),
-            };
-            match budget.acquire(data.len()) {
-                Ok(permit) if !data.is_empty() => {
-                    let bytes = ByteBudget::own_reserved(data, permit);
-                    // A fresh channel of capacity 1 has room for one frame.
-                    let _ = sender.try_send(Ok(Frame::data(bytes)));
-                    if last {
-                        stream.finished = true;
-                        return ChannelBody(receiver);
-                    }
-                    None
-                }
-                // Empty data, or a budget that is full for now: the pump
-                // handles it as it would have.
-                _ => Some(Requested::Ready(Ok(if last {
-                    Step::Last(data)
-                } else {
-                    Step::Data(data)
-                }))),
-            }
-        }
-        other => Some(other),
-    };
-    tokio::spawn(pump(stream, sender, budget, idle, first));
+    let storage = Python::attach(|py| Py::new(py, StreamAdmission::new(budget.clone(), spill)));
+    if let Ok(storage) = storage {
+        tokio::spawn(pump(stream, sender, budget, idle, storage));
+    } else {
+        let _ = sender.try_send(Err(std::io::Error::other(
+            "cannot start streaming response",
+        )));
+    }
     ChannelBody(receiver)
 }
 
@@ -344,6 +285,7 @@ mod tests {
             r#"
 class Future:
     def __init__(self, value=None, *, done=True, error=False):
+        self.original = value
         self.value, self.finished, self.error = value, done, error
         self.callback = None
     def done(self):
@@ -364,14 +306,26 @@ class Future:
 class Handle:
     def __init__(self, future):
         self.future, self.closed = future, 0
-    def next(self):
-        return self.future
+    def next_budgeted(self, admission):
+        def store(value):
+            if isinstance(value, bytes):
+                return admission.store(value)
+            return value
+        if hasattr(self.future, "value"):
+            self.future.value = store(self.future.original)
+            return self.future
+        return store(self.future)
     def close(self):
         self.closed += 1
         return Future()
 
+class Once(Handle):
+    def next_budgeted(self, admission):
+        value, self.future = self.future, None
+        return admission.store(value) if value is not None else None
+
 class Unavailable(Handle):
-    def next(self):
+    def next_budgeted(self, admission):
         raise RuntimeError('submission failed')
 
 class Rejected(Future):
@@ -380,7 +334,7 @@ class Rejected(Future):
 
 raw = Handle(b'data')
 done = Handle(Future(b'data'))
-last = Handle(Future((b'data',)))
+last = Once(b'data')
 end = Handle(Future())
 error = Handle(Future(error=True))
 unavailable = Unavailable(None)
@@ -389,25 +343,39 @@ rejected = Handle(Rejected(done=False))
 "#,
         )
         .unwrap();
-        PyModule::from_code(py, &source, c"streaming_fixture.py", c"streaming_fixture").unwrap()
+        static SEQUENCE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let id = SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let module = CString::new(format!("streaming_fixture_{id}")).unwrap();
+        PyModule::from_code(py, &source, c"streaming_fixture.py", &module).unwrap()
     }
 
-    #[test]
+    fn storage(budget: &ByteBudget) -> Py<StreamAdmission> {
+        Python::attach(|py| {
+            Py::new(
+                py,
+                StreamAdmission::new(budget.clone(), SpillBudget::new(8)),
+            )
+            .unwrap()
+        })
+    }
+
+    #[tokio::test]
     #[ignore = "microprofile: run separately from throughput measurements"]
-    fn profile_stream_steps() {
+    async fn profile_stream_steps() {
         Python::attach(|py| {
             let module = fixtures(py);
+            let admission = storage(&ByteBudget::new(8));
             let iterations = 100_000;
-            for name in ["raw", "done", "last", "end", "error", "unavailable"] {
+            for name in ["raw", "done", "end", "error", "unavailable"] {
                 let handle = module.getattr(name).unwrap().unbind();
                 for _ in 0..1000 {
-                    drop(request_chunk(&handle));
+                    drop(request_chunk(&handle, &admission));
                 }
                 for sample in 0..3 {
                     COMPLETION_CHANNELS.with(|count| count.set(0));
                     let started = Instant::now();
                     for _ in 0..iterations {
-                        drop(black_box(request_chunk(black_box(&handle))));
+                        drop(black_box(request_chunk(black_box(&handle), &admission)));
                     }
                     let ns = started.elapsed().as_nanos() as f64 / iterations as f64;
                     let channels = COMPLETION_CHANNELS.with(|count| count.get());
@@ -419,15 +387,16 @@ rejected = Handle(Rejected(done=False))
         });
     }
 
-    #[test]
-    fn immediate_steps_do_not_allocate_completion_channels() {
+    #[tokio::test]
+    async fn immediate_steps_do_not_allocate_completion_channels() {
         Python::attach(|py| {
             let module = fixtures(py);
+            let admission = storage(&ByteBudget::new(8));
             COMPLETION_CHANNELS.with(|count| count.set(0));
-            for name in ["raw", "done", "last"] {
+            for name in ["raw", "done"] {
                 let handle = module.getattr(name).unwrap().unbind();
-                match request_chunk(&handle) {
-                    Requested::Ready(Ok(Step::Data(data) | Step::Last(data))) => {
+                match request_chunk(&handle, &admission) {
+                    Requested::Ready(Ok(Some(Stored::Memory(data)))) => {
                         assert_eq!(data.as_ref(), b"data");
                     }
                     _ => panic!("expected an immediate data step"),
@@ -435,27 +404,31 @@ rejected = Handle(Rejected(done=False))
             }
             let end = module.getattr("end").unwrap().unbind();
             assert!(matches!(
-                request_chunk(&end),
-                Requested::Ready(Ok(Step::End))
+                request_chunk(&end, &admission),
+                Requested::Ready(Ok(None))
             ));
             let error = module.getattr("error").unwrap().unbind();
-            assert!(matches!(request_chunk(&error), Requested::Ready(Err(()))));
+            assert!(matches!(
+                request_chunk(&error, &admission),
+                Requested::Ready(Err(()))
+            ));
             let unavailable = module.getattr("unavailable").unwrap().unbind();
             assert!(matches!(
-                request_chunk(&unavailable),
+                request_chunk(&unavailable, &admission),
                 Requested::Unavailable
             ));
             assert_eq!(COMPLETION_CHANNELS.with(|count| count.get()), 0);
         });
     }
 
-    #[test]
-    fn pending_step_uses_one_channel_and_settles_only_once() {
+    #[tokio::test]
+    async fn pending_step_uses_one_channel_and_settles_only_once() {
         Python::attach(|py| {
             let module = fixtures(py);
+            let admission = storage(&ByteBudget::new(8));
             let handle = module.getattr("pending").unwrap().unbind();
             COMPLETION_CHANNELS.with(|count| count.set(0));
-            let Requested::Pending(mut receiver) = request_chunk(&handle) else {
+            let Requested::Pending(mut receiver) = request_chunk(&handle, &admission) else {
                 panic!("expected a pending step");
             };
             assert_eq!(COMPLETION_CHANNELS.with(|count| count.get()), 1);
@@ -465,7 +438,7 @@ rejected = Handle(Rejected(done=False))
             ));
             let future = handle.bind(py).getattr("future").unwrap();
             future.call_method0("complete").unwrap();
-            let Ok(Ok(Step::Data(data))) = receiver.try_recv() else {
+            let Ok(Ok(Some(Stored::Memory(data)))) = receiver.try_recv() else {
                 panic!("expected the settled data");
             };
             assert_eq!(data.as_ref(), b"data");
@@ -473,12 +446,13 @@ rejected = Handle(Rejected(done=False))
         });
     }
 
-    #[test]
-    fn rejected_pending_callback_still_reports_unavailability() {
+    #[tokio::test]
+    async fn rejected_pending_callback_still_reports_unavailability() {
         Python::attach(|py| {
             let module = fixtures(py);
+            let admission = storage(&ByteBudget::new(8));
             let handle = module.getattr("rejected").unwrap().unbind();
-            let Requested::Pending(mut receiver) = request_chunk(&handle) else {
+            let Requested::Pending(mut receiver) = request_chunk(&handle, &admission) else {
                 panic!("expected a failed pending registration");
             };
             assert!(matches!(
@@ -502,7 +476,7 @@ rejected = Handle(Rejected(done=False))
             sender,
             ByteBudget::new(8),
             Duration::from_secs(1),
-            None,
+            storage(&ByteBudget::new(8)),
         )
         .await;
         let error = receiver.recv().await.unwrap().unwrap_err();
@@ -534,7 +508,7 @@ rejected = Handle(Rejected(done=False))
             sender,
             ByteBudget::new(8),
             Duration::from_secs(1),
-            None,
+            storage(&ByteBudget::new(8)),
         )
         .await;
         let error = receiver.recv().await.unwrap().unwrap_err();
@@ -562,8 +536,15 @@ rejected = Handle(Rejected(done=False))
         };
         let (sender, mut receiver) = mpsc::channel(1);
         let budget = ByteBudget::new(8);
-        pump(stream, sender, budget.clone(), Duration::from_secs(1), None).await;
+        let task = tokio::spawn(pump(
+            stream,
+            sender,
+            budget.clone(),
+            Duration::from_secs(1),
+            storage(&budget),
+        ));
         let frame = receiver.recv().await.unwrap().unwrap();
+        task.await.unwrap();
         assert_eq!(frame.data_ref().unwrap().as_ref(), b"data");
         assert_eq!(budget.available(), 4);
         drop(frame);
@@ -590,15 +571,31 @@ rejected = Handle(Rejected(done=False))
             finished: false,
         };
         let (sender, receiver) = mpsc::channel(1);
-        drop(receiver);
-        pump(
+        let budget = ByteBudget::new(8);
+        let task = tokio::spawn(pump(
             stream,
             sender,
-            ByteBudget::new(8),
-            Duration::from_secs(1),
-            None,
-        )
-        .await;
+            budget.clone(),
+            Duration::from_secs(5),
+            storage(&budget),
+        ));
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while Python::attach(|py| {
+                handle
+                    .bind(py)
+                    .getattr("future")
+                    .unwrap()
+                    .getattr("callback")
+                    .unwrap()
+                    .is_none()
+            }) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        drop(receiver);
+        task.await.unwrap();
         Python::attach(|py| {
             assert_eq!(
                 handle

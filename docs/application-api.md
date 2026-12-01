@@ -1010,12 +1010,10 @@ async def ticks():
     return EventSourceResponse(source())
 ```
 
-Rust pulls from the iterator through a bounded buffer (64 KiB or the response
-limit, whichever is smaller). Chunks that are already available are batched
-into one frame, and a chunk is never held back waiting for more. A slow client
-applies backpressure all the way to the iterator. A 1 KiB-chunk stream reaches
-about 190,000–300,000 chunks per second on one worker on the development
-machine. The details:
+The native transport pulls one chunk at a time as the client makes room.
+Idle iterators hold no response-byte permits. The runtime charges each
+produced chunk before requesting another and retains its permit through
+the transport write.
 
 - Generator dependencies and background tasks run after the last chunk, and the
   stream holds its request capacity slot until they finish.
@@ -1024,8 +1022,14 @@ machine. The details:
   tasks run only after a complete stream.
 - HEAD requests never iterate the body but still run cleanup.
 - Each chunk must arrive within the route timeout of the previous one and be no
-  larger than `max_response_size`. Chunks are charged to the response byte
-  budget, waiting for capacity instead of failing.
+  larger than `max_response_size`. Waiting for response capacity is outside
+  the iterator timeout.
+- If several producers wake together and fill the memory budget, a worker
+  can stage their chunks in private temporary files. Queued writes and
+  files share a separate allowance equal to `max_response_bytes_in_flight`,
+  with at most 64 files per worker. Data is read back only after reserving
+  response memory. Exhausting both allowances ends the affected stream
+  with an error.
 - An exception mid-stream is logged and the response is truncated (the chunked
   body has no terminator), so clients can detect the failure.
 
@@ -1046,7 +1050,7 @@ Requests resolve under the directory's real path. `..`, absolute paths,
 dotfiles such as `.env`, and symlinks that point outside the directory all get
 `404`. Responses carry a media type from the file extension, plus `ETag`,
 `Last-Modified` and `Accept-Ranges: bytes`. `If-None-Match` and
-`If-Modified-Since` answer `304`. A single `Range` gets `206`, an unsatisfiable
+`If-Modified-Since` answer `304`. A single GET `Range` gets `206`, an unsatisfiable
 one gets `416`, and `If-Range` falls back to the whole file when the file has
 changed. When the client accepts it, a precompressed `name.br` or `name.gz`
 sibling is served with `Content-Encoding` and its own `ETag`, which conditional

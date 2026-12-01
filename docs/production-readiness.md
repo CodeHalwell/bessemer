@@ -39,6 +39,51 @@ Python application routes remain Tier 2. Native health, static documentation and
 native control rejections do not execute a Python handler. The specified Tier 1
 batching/native coroutine path and its performance targets are not qualified.
 
+## 1 December 2026 RC12 code review fixes
+
+Bessemer 1.0.0rc13 includes the 31 fixes from the 1 December review of
+RC12 at `95e85e1`. The numbers below identify the original findings.
+
+| Findings | Change and regression coverage |
+| --- | --- |
+| 1, 3 | CPU work is submitted outside the executor lock with its pool generation and cancellation state captured. Query and header sequence defaults are copied per request. Tests cover the first broken-pool callback racing with submission and mutations across two requests. |
+| 2, 4 | HTTP/2 after-response work waits for data consumption and a transport flush. A reset or failed write cancels it. An unrecoverable io_uring pump error wakes its listeners and reaches the worker's fatal accept path. Tests cover a cancelled flow-controlled send and a failed ring with a waiting listener. |
+| 5, 6, 31 | Benchmarks track resource ownership, isolate both remote workspaces and build each wheel in a fresh directory. Mocked commands cover collisions, partial startup, reused policies, bootstrap failure and stale wheels. |
+| 7, 8, 11, 30 | File validators come from the opened descriptor, range and cache conditions respect the method, redirects include the external mount prefix, and pre-epoch mtimes no longer prevent delivery. Tests cover a replaced file, HEAD and POST conditions, directory redirects and historical timestamps. |
+| 9, 10, 12, 13 | The ASGI bridge preserves known HEAD lengths, represents unknown lengths, supplies the native HTTP version and composes proxy and mount prefixes. Mounted applications finish post-body work after transport completion. Tests cover the native file middleware path, mounted Starlette routes, HTTP/2, delivery and cancellation. |
+| 14, 15, 23, 26, 29 | Injected headers preserve the response class's default status. Router hooks compose with parent lifespans. WebSocket JSON reads enforce frame mode. The AG-UI adapter emits an error for a missing terminal event. CLI precedence resolves an explicit argument before parsing the overridden environment value. Each has a regression. |
+| 16, 17, 18 | Concurrent sync-pool shutdown callers wait for running work. Socket sends accept contiguous signed-byte buffers. Orderly io_uring teardown releases the buffer ring and slab once kernel access has ended. An unconfirmed kernel cancellation retains the affected allocation for safety. Tests cover concurrent joins, socket content and idle/active ring teardown. |
+| 19 | Stream pulls follow available response capacity without charging idle streams. Produced chunks enter the byte budget or bounded private-file staging. Staging, including queued writes, is limited to one additional response budget and 64 files per worker. Reloads reserve memory before reading. HTTP/1 keeps the owning buffers through the write. Tests cover concurrent production, transport-held permits, blocked writes, storage exhaustion, and sync/async generator cleanup. |
+| 20, 21, 22 | The OTLP exporter accounts for collector-rejected spans. Dropping the last application owner stops the JWKS refresher, including a long refresh sleep. WebSocket compression honours a client's offered window size. Tests use a loopback collector, a long-interval key set and client window negotiation. |
+| 24, 25 | Release publication reserves or verifies the tested commit's version tag before uploading and rechecks it before attaching assets. The frozen container context includes both declared licence files. Tests exercise conflicting and annotated Git tags in a temporary repository and compare the packaged licence inputs byte-for-byte. |
+| 27, 28 | Native response encoding reads the current mutable model default. Request decoding preserves shared references within each fresh default. A differential test compares Pydantic and the compiled codec before and after mutation. |
+
+**Local verification.** A freshly built macOS arm64 wheel on CPython 3.13.15
+passed the affected installed-package and tooling checks. The combined run
+passed 131 tests, and the additional legacy-GCP-ownership regression passed
+in the seven-test benchmark-script module. The focused Rust run passed 48 tests
+and ignored one opt-in microprofile. Workspace Clippy, Cargo formatting, pinned
+Ruff lint and formatting, and the diff whitespace check passed. The frozen
+container context generated both declared licence entries and matching files.
+
+The full macOS arm64 check before the version bump passed 424 Rust tests
+(two opt-in profiles ignored), 1,289 Python tests (26 skipped) and 87
+benchmark-harness tests (three Linux-only skips). A fresh CPython 3.13
+RC13 wheel reported `1.0.0rc13` in its installed metadata and module
+and passed 19 release, native HTTP, ASGI and streaming tests.
+
+**Linux verification.** All three io_uring regressions ran on Ubuntu
+with kernel `7.0.0-1020-azure`. The pump failure woke the listener, and both
+idle and pending-receive teardown released their buffer mappings. All three
+passed with zero ignored. The full installed-wheel suite passed on CPython
+3.12, 3.13, 3.14 and free-threaded 3.14. The 3.13 run collected 1,315 Python
+tests (16 skipped) and 90 benchmark-harness tests (one skipped).
+[Linux test log](https://github.com/CodeHalwell/bessemer/actions/runs/46685782421/job/142779476970)
+
+The [RC13 pull request](https://github.com/CodeHalwell/bessemer/pull/153)
+tracks the full installed-package suite and release dry run. The GCP
+benchmark results below apply to the published RC12 wheel.
+
 ## 30 November 2026 published RC12 on GCP
 
 The published RC12 and RC11 manylinux wheels ran alongside FastAPI 0.165.0

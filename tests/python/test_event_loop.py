@@ -913,6 +913,7 @@ class IoTests(LoopTestCase):
             ("bytearray", lambda data: data),
             ("memoryview", memoryview),
             ("readonly view", lambda data: memoryview(data).toreadonly()),
+            ("signed-byte view", lambda data: memoryview(data).cast("b")),
         ):
             with self.subTest(name=name):
                 a, b = self.socketpair()

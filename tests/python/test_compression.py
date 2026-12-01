@@ -591,7 +591,11 @@ class BodylessResponseMatrixTests(unittest.TestCase):
                     own_coding = (source == "file" and kind == "encoded") or (
                         source == "static" and kind == "sibling" and encoding == "gzip"
                     )
-                    if source in ("static", "file") and not own_coding:
+                    if (
+                        method == "GET"
+                        and source in ("static", "file")
+                        and not own_coding
+                    ):
                         self.assertEqual(part.status_code, 206, method)
                         self.assertNotIn("content-encoding", part.headers)
                         self.assertEqual(part.headers.get("content-length"), "5")

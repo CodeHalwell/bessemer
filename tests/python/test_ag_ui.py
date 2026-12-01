@@ -67,6 +67,27 @@ async def until(predicate):
 
 @unittest.skipUnless(SDK, "install the optional ag-ui extra")
 class AGUIAdapterTests(unittest.IsolatedAsyncioTestCase):
+    async def test_exhaustion_reports_an_error_and_accepts_the_next_run(self):
+        async def agent(run, inputs):
+            yield RunStartedEvent(thread_id=run.thread_id, run_id=run.run_id)
+
+        socket = Socket()
+        session = asyncio.create_task(websocket_session(socket, agent))
+        try:
+            for run_id in ("first", "second"):
+                await socket.inbound.put(run_input(run_id))
+                self.assertEqual(
+                    (await asyncio.wait_for(socket.outbound.get(), 2))["type"],
+                    "RUN_STARTED",
+                )
+                terminal = await asyncio.wait_for(socket.outbound.get(), 2)
+                self.assertEqual(
+                    (terminal["type"], terminal["code"]), ("RUN_ERROR", "AGENT_ERROR")
+                )
+        finally:
+            await socket.inbound.put(WebSocketDisconnect(1000))
+            await asyncio.wait_for(session, 2)
+
     async def test_sse_uses_sdk_events_and_closes_generator(self):
         closed = asyncio.Event()
 

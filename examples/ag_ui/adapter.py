@@ -106,8 +106,11 @@ async def send_events(websocket, run, agent, inputs):
         terminal = RunErrorEvent(message="Agent execution failed", code="AGENT_ERROR")
     finally:
         await finish_events(events)
-    if terminal is not None:
-        await websocket.send_text(terminal.model_dump_json(by_alias=True))
+    if terminal is None:
+        terminal = RunErrorEvent(
+            message="Agent ended without a terminal event", code="AGENT_ERROR"
+        )
+    await websocket.send_text(terminal.model_dump_json(by_alias=True))
 
 
 class AgentSession:

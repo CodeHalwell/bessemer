@@ -297,6 +297,29 @@ class ModelPlanTests(unittest.TestCase):
             ),
         )
 
+    def test_shared_nested_default_keeps_its_aliases_and_live_contents(self):
+        from bessemer import _native
+        from bessemer._model_plan import model_plan
+        from pydantic import BaseModel
+
+        shared = [1]
+
+        class Defaults(BaseModel):
+            children: list[list[int]] = [shared, shared]
+
+        plan = model_plan(Defaults)
+        shared.append(2)
+        regular = Defaults.model_validate({})
+        self.assertEqual(
+            _native._encode_model_response_json(plan, {}, 1024),
+            regular.model_dump_json().encode(),
+        )
+        for build in (_native._build_model, _native._parse_model):
+            built = build(plan, b"{}")
+            self.assertIs(built.children[0], built.children[1])
+            self.assertIsNot(built.children[0], shared)
+            self.assertEqual(built.children, regular.children)
+
     def test_response_model_lists_are_described_by_a_list_plan(self):
         from bessemer import _native
         from bessemer._model_plan import _MAX_RESPONSE_DEPTH, model_plan

@@ -66,6 +66,27 @@ jobs:
           python -c "import time; t = time.perf_counter(); import argparse, json, subprocess; print(f'imports after: {time.perf_counter() - t:.3f}s')"
       - name: Install Redis for shared rate limit tests
         run: ./scripts/ci_apt_install.sh redis-server
+      - name: Verify io_uring pump failure and buffer reclamation
+        if: matrix.python == '3.13'
+        shell: bash
+        env:
+          REQUIRE_IO_URING_TESTS: "1"
+        run: |
+          uname -r
+          if [[ -f /proc/sys/kernel/io_uring_disabled ]]; then
+            previous=$(sysctl -n kernel.io_uring_disabled)
+            if [[ "$previous" != 0 ]]; then
+              sudo sysctl -w kernel.io_uring_disabled=0
+              trap 'sudo sysctl -w "kernel.io_uring_disabled=$previous"' EXIT
+            fi
+          fi
+          export PYO3_PYTHON="$(command -v python)"
+          cargo test --locked -p bessemer-loop --lib -- --exact --color never \
+            uring::tests::pump_failure_wakes_the_listener_before_another_accept \
+            uring::tests::dropping_an_idle_ring_releases_its_buffer_mapping \
+            uring::tests::dropping_a_ring_drains_pending_receive_before_freeing_buffers \
+            | tee "$RUNNER_TEMP/io-uring-regressions.log"
+          grep -Fq 'test result: ok. 3 passed; 0 failed; 0 ignored;' "$RUNNER_TEMP/io-uring-regressions.log"
       - name: Check source and installed package
         env:
           BESSEMER_REQUIRE_NATIVE: "1"

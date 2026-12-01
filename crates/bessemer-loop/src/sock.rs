@@ -9,11 +9,10 @@
 use std::cell::RefCell;
 use std::os::fd::RawFd;
 
-use pyo3::buffer::PyBuffer;
 use pyo3::exceptions::{PyOSError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
-use pyo3::types::{PyBytes, PyTuple};
+use pyo3::types::{PyBytes, PyMemoryView, PyTuple};
 use pyo3::{PyTraverseError, PyVisit, intern};
 
 use crate::core::LoopCore;
@@ -36,30 +35,27 @@ enum Io<T> {
     WouldBlock,
 }
 
-enum SendData {
-    Immutable(Py<PyBytes>),
-    Snapshot(Vec<u8>),
-}
+struct SendData(Py<PyBytes>);
 
 impl SendData {
     fn from_python(py: Python<'_>, data: &Bound<'_, PyAny>) -> PyResult<Self> {
         if data.is_exact_instance_of::<PyBytes>() {
-            return Ok(Self::Immutable(data.cast::<PyBytes>()?.clone().unbind()));
+            return Ok(Self(data.cast::<PyBytes>()?.clone().unbind()));
         }
-        let buffer = PyBuffer::<u8>::get(data)?;
-        if !buffer.is_c_contiguous() {
+        let view = PyMemoryView::from(data)?;
+        if !view.getattr(intern!(py, "c_contiguous"))?.is_truthy()? {
             return Err(PyValueError::new_err(
                 "sock_sendall needs a contiguous buffer",
             ));
         }
-        Ok(Self::Snapshot(buffer.to_vec(py)?))
+        let bytes = view
+            .call_method0(intern!(py, "tobytes"))?
+            .cast_into::<PyBytes>()?;
+        Ok(Self(bytes.unbind()))
     }
 
     fn bytes<'py>(&'py self, py: Python<'py>) -> &'py [u8] {
-        match self {
-            Self::Immutable(data) => data.bind(py).as_bytes(),
-            Self::Snapshot(data) => data,
-        }
+        self.0.bind(py).as_bytes()
     }
 }
 
@@ -259,7 +255,7 @@ impl SockSendall {
     fn __traverse__(&self, visit: PyVisit<'_>) -> Result<(), PyTraverseError> {
         visit.call(&self.future)?;
         visit.call(&self.sock)?;
-        if let Some(SendData::Immutable(data)) = &self.data {
+        if let Some(SendData(data)) = &self.data {
             visit.call(data)?;
         }
         Ok(())

@@ -10,6 +10,7 @@ import tempfile
 import time
 import unittest
 from email.utils import formatdate
+from pathlib import Path
 
 from bessemer import App, Compression, FileResponse
 from bessemer.testclient import TestClient
@@ -118,6 +119,101 @@ class StaticFileTests(unittest.TestCase):
         )
         self.assertEqual(stale.status_code, 200)
         self.assertEqual(stale.content, whole)
+
+    def test_ranges_and_validators_respect_the_request_method(self):
+        path = os.path.join(self.root, "logo.png")
+        app = App()
+
+        @app.post("/export")
+        def export():
+            return FileResponse(path)
+
+        with TestClient(app) as client:
+            full = client.post("/export")
+            for headers in (
+                {"range": "bytes=0-3"},
+                {"if-modified-since": full.headers["last-modified"]},
+            ):
+                reply = client.post("/export", headers=headers)
+                self.assertEqual(
+                    (reply.status_code, reply.content), (200, full.content)
+                )
+            blocked = client.post(
+                "/export", headers={"if-none-match": full.headers["etag"]}
+            )
+            self.assertEqual((blocked.status_code, blocked.content), (412, b""))
+        head = self.client.head("/assets/logo.png", headers={"range": "bytes=0-3"})
+        self.assertEqual(head.status_code, 200)
+        self.assertNotIn("content-range", head.headers)
+        self.assertEqual(int(head.headers["content-length"]), len(full.content))
+
+    def test_reused_file_response_validates_the_opened_file(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "data.txt"
+            path.write_bytes(b"before")
+            automatic = FileResponse(path)
+            explicit = FileResponse(path)
+            explicit.headers["ETag"] = explicit.headers["ETag"]
+            explicit.headers.append("Last-Modified", "Wed, 01 Jan 2020 00:00:00 GMT")
+            app = App()
+
+            @app.get("/file")
+            def file():
+                return automatic
+
+            @app.get("/explicit")
+            def overridden():
+                return explicit
+
+            with TestClient(app) as client:
+                first = client.get("/file")
+                new = path.with_suffix(".new")
+                new.write_bytes(b"updated")
+                os.utime(new, (1700000000, 1700000000))
+                new.replace(path)
+                reply = client.get(
+                    "/file", headers={"if-none-match": first.headers["etag"]}
+                )
+                self.assertEqual((reply.status_code, reply.content), (200, b"updated"))
+                self.assertNotEqual(reply.headers["etag"], first.headers["etag"])
+                self.assertEqual(
+                    reply.headers["last-modified"], formatdate(1700000000, usegmt=True)
+                )
+                chosen = client.get("/explicit")
+                for name in ("etag", "last-modified"):
+                    self.assertEqual(chosen.headers[name], explicit.headers[name])
+
+    def test_directory_redirects_include_the_external_root(self):
+        app = App(root_path="/api")
+        app.static("/site", self.root, html=True)
+        with TestClient(app) as client:
+            for path in ("/site", "/site/docs"):
+                response = client.get(path + "?x=1", follow_redirects=False)
+                self.assertEqual(response.headers["location"], "/api" + path + "/?x=1")
+
+    @unittest.skipUnless(
+        os.name == "posix", "requires a filesystem with pre-epoch mtimes"
+    )
+    def test_pre_epoch_file_is_served_without_last_modified(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "old.txt"
+            path.write_text("archived")
+            os.utime(path, (-2, -2))
+            app = App()
+            app.static("/assets", directory)
+
+            @app.get("/file")
+            def file():
+                return FileResponse(path)
+
+            with TestClient(app) as client:
+                for url in ("/assets/old.txt", "/file"):
+                    response = client.get(url)
+                    self.assertEqual(
+                        (response.status_code, response.text), (200, "archived")
+                    )
+                    self.assertNotIn("last-modified", response.headers)
+                    self.assertIn("etag", response.headers)
 
     def test_precompressed_siblings_are_preferred(self):
         response = self.client.get(

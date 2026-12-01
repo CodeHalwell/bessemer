@@ -1,5 +1,13 @@
 # Security assessment
 
+## 1 December 2026 update on streamed response accounting
+
+The current working tree addresses M-13 with demand-driven reads, transport-owned
+byte permits and bounded temporary storage when producers contend. Queued file
+writes are charged to the same staging allowance as completed files. The
+December review records the bounds and focused regression coverage.
+[Production readiness](production-readiness.md#1-december-2026-rc12-code-review-fixes)
+
 ## Remediation of the remaining findings — 2026-11-19
 
 After the four blockers below, the rest of the assessment's findings were

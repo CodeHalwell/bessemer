@@ -284,6 +284,10 @@ def settings(arguments: argparse.Namespace) -> dict:
             )
     result = DEFAULTS | values
     for name, default in DEFAULTS.items():
+        override = getattr(arguments, name, None)
+        if override is not None:
+            result[name] = override
+            continue
         environment = os.environ.get("BESSEMER_" + name.upper())
         if environment is not None:
             try:
@@ -298,9 +302,6 @@ def settings(arguments: argparse.Namespace) -> dict:
                 raise ValueError(
                     f"BESSEMER_{name.upper()} has an invalid value"
                 ) from error
-        override = getattr(arguments, name, None)
-        if override is not None:
-            result[name] = override
     return validate_settings(result)
 
 

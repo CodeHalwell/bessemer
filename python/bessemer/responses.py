@@ -5,7 +5,6 @@ from __future__ import annotations
 import dataclasses
 import datetime as dt
 import enum
-import hashlib
 import json
 import math
 import mimetypes
@@ -599,7 +598,7 @@ except ImportError:  # pragma: no cover - exercised only without the extension.
 class _OpenFile:
     """Fallback open file handle when the native extension is not loaded."""
 
-    __slots__ = ("_file",)
+    __slots__ = ("_file", "stat_result")
 
     def __init__(self, path: str) -> None:
         self._file: Any = None
@@ -607,7 +606,8 @@ class _OpenFile:
         # a writer; anything but a regular file is refused once opened.
         flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
         descriptor = os.open(path, flags | getattr(os, "O_BINARY", 0))
-        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+        self.stat_result = os.fstat(descriptor)
+        if not stat.S_ISREG(self.stat_result.st_mode):
             os.close(descriptor)
             raise RuntimeError(f"File at path {path} is not a file.")
         self._file = os.fdopen(descriptor, "rb")
@@ -624,6 +624,39 @@ class _OpenFile:
 
     def __del__(self) -> None:
         self.close()
+
+
+class _FileHeaders(Headers):
+    def __init__(self, headers: Headers) -> None:
+        self.automatic: set[str] = set()
+        super().__init__(headers)
+
+    def set_default(self, name: str, value: str) -> None:
+        if name not in self:
+            self[name] = value
+            self.automatic.add(name.lower())
+
+    def __setitem__(self, name: str, value: str) -> None:
+        super().__setitem__(name, value)
+        self.automatic.discard(name.lower())
+
+    def append(self, name: str, value: str) -> None:
+        if isinstance(name, str) and name.lower() in self.automatic:
+            self[name] = value
+        else:
+            super().append(name, value)
+
+    def for_delivery(self) -> list[tuple[str, str]]:
+        return [pair for pair in self.raw if pair[0].lower() not in self.automatic]
+
+
+def _file_validators(metadata: os.stat_result):
+    if 0 <= metadata.st_mtime < 253402300800:
+        yield "Last-Modified", formatdate(metadata.st_mtime, usegmt=True)
+    stamp = metadata.st_mtime_ns
+    if stamp is None:
+        stamp = round(metadata.st_mtime * 1_000_000_000)
+    yield "ETag", f'"{metadata.st_size:x}-{stamp:x}"'
 
 
 class FileResponse(Response):
@@ -687,18 +720,9 @@ class FileResponse(Response):
             else:
                 disposition = f'{content_disposition_type}; filename="{filename}"'
             self.headers.setdefault("Content-Disposition", disposition)
-        self.headers.setdefault(
-            "Last-Modified", formatdate(stat_result.st_mtime, usegmt=True)
-        )
-        self.headers.setdefault(
-            "ETag",
-            '"'
-            + hashlib.md5(
-                f"{stat_result.st_mtime}-{stat_result.st_size}".encode(),
-                usedforsecurity=False,
-            ).hexdigest()
-            + '"',
-        )
+        self.headers = _FileHeaders(self.headers)
+        for name, value in _file_validators(stat_result):
+            self.headers.set_default(name, value)
 
     def to_native(self, *, max_bytes: int | None = None):
         handle = (
@@ -706,12 +730,17 @@ class FileResponse(Response):
             if _ResponseFile is not None
             else _OpenFile(self.path)
         )
-        return (
-            validate_status(self.status_code),
-            handle,
-            self.headers.raw,
-            "file",
+        raw = (
+            self.headers.for_delivery()
+            if isinstance(self.headers, _FileHeaders)
+            else self.headers.raw
         )
+        if isinstance(handle, _OpenFile):
+            headers = Headers(raw)
+            for name, value in _file_validators(handle.stat_result):
+                headers.setdefault(name, value)
+            raw = headers.raw
+        return validate_status(self.status_code), handle, raw, "file"
 
 
 def _background(value: Any) -> Any:

@@ -111,6 +111,182 @@ def sync_flood():
 
 
 class StreamingResponseUnitTests(unittest.TestCase):
+    def test_budgeted_reads_store_one_chunk_in_the_producing_context(self):
+        for asynchronous in (False, True):
+            with self.subTest(asynchronous=asynchronous):
+                self.check_budgeted_reads_store_one_chunk_in_the_producing_context(
+                    asynchronous
+                )
+
+    def check_budgeted_reads_store_one_chunk_in_the_producing_context(
+        self, asynchronous
+    ):
+        import contextvars
+        import threading
+
+        from bessemer.worker import Worker
+
+        app = App()
+        events = []
+        marker = contextvars.ContextVar("producer")
+
+        def parts():
+            token = marker.set("inside")
+            try:
+                for data in ("one", b"", memoryview(b"two")):
+                    events.append(("yield", threading.get_ident()))
+                    yield data
+            finally:
+                marker.reset(token)
+                events.append(("end", threading.get_ident()))
+
+        async def async_parts():
+            for part in parts():
+                yield part
+
+        @app.get("/stream")
+        async def stream_route():
+            return StreamingResponse(async_parts() if asynchronous else parts())
+
+        class Admission:
+            def store(self, data):
+                events.append((data, threading.get_ident(), marker.get()))
+                return object()
+
+        with Worker(app) as worker:
+            stream = worker.submit(0, {}).result(timeout=5)[1]
+            admission = Admission()
+            self.assertFalse(events)
+            first = stream.next_budgeted(admission).result(timeout=5)
+            first_thread = events[0][1]
+            self.assertEqual(
+                events,
+                [("yield", first_thread), (b"one", first_thread, "inside")],
+            )
+            second = stream.next_budgeted(admission).result(timeout=5)
+            self.assertIsNot(first, second)
+            self.assertEqual(
+                [e[0] for e in events],
+                ["yield", b"one", "yield", "yield", b"two"],
+            )
+            self.assertEqual(events[-1][1:], (events[-2][1], "inside"))
+            self.assertIsNone(stream.next_budgeted(admission).result(timeout=5))
+            self.assertEqual(events[-1][0], "end")
+            self.assertNotIn(stream, worker._streams)
+
+    def test_budgeted_read_cancels_idle_async_and_waits_for_blocked_sync(self):
+        for asynchronous in (False, True):
+            with self.subTest(asynchronous=asynchronous):
+                self.check_budgeted_read_cancels_idle_async_and_waits_for_blocked_sync(
+                    asynchronous
+                )
+
+    def check_budgeted_read_cancels_idle_async_and_waits_for_blocked_sync(
+        self, asynchronous
+    ):
+        import asyncio
+        import threading
+        from unittest.mock import Mock
+
+        from bessemer.worker import Worker
+
+        app = App()
+        entered, release, closed = (threading.Event() for _ in range(3))
+
+        def sync_parts():
+            try:
+                entered.set()
+                release.wait(5)
+                yield b"closed"
+            finally:
+                closed.set()
+
+        async def async_parts():
+            try:
+                entered.set()
+                await asyncio.Event().wait()
+                yield b"closed"
+            finally:
+                closed.set()
+
+        @app.get("/events")
+        async def events():
+            return EventSourceResponse(async_parts() if asynchronous else sync_parts())
+
+        with Worker(app) as worker:
+            stream = worker.submit(0, {}).result(timeout=5)[1]
+            admission = Mock()
+            pending = stream.next_budgeted(admission)
+            try:
+                self.assertTrue(entered.wait(5))
+                closing = stream.close()
+                # Drain the loop's already-scheduled close before
+                # allowing a blocked synchronous next() to return.
+                asyncio.run_coroutine_threadsafe(asyncio.sleep(0), stream._loop).result(
+                    timeout=5
+                )
+                if not asynchronous:
+                    self.assertFalse(closing.done())
+            finally:
+                release.set()
+            closing.result(timeout=5)
+            self.assertIsNone(pending.result(timeout=5))
+            admission.store.assert_not_called()
+            self.assertTrue(closed.is_set())
+            self.assertNotIn(stream, worker._streams)
+
+    def test_staging_refusal_releases_the_chunk_before_iterator_cleanup(self):
+        import weakref
+        from types import SimpleNamespace
+
+        from bessemer.worker import Worker
+
+        class Payload(bytearray):
+            pass
+
+        def check(asynchronous):
+            app = App()
+            payloads, finalizers = [], []
+
+            def make_chunk():
+                chunk = Payload(b"x" * 4096)
+                payloads.append(weakref.ref(chunk))
+                return chunk
+
+            def sync_parts():
+                try:
+                    yield make_chunk()
+                finally:
+                    finalizers.append(payloads[0]() is None)
+
+            async def async_parts():
+                try:
+                    yield make_chunk()
+                finally:
+                    finalizers.append(payloads[0]() is None)
+
+            @app.get("/stream")
+            async def route():
+                return StreamingResponse(
+                    async_parts() if asynchronous else sync_parts()
+                )
+
+            with Worker(app) as worker:
+                stream = worker.submit(0, {}).result(timeout=5)[1]
+                with (
+                    self.assertLogs("bessemer", "ERROR"),
+                    self.assertRaises(RuntimeError),
+                ):
+                    stream.next_budgeted(
+                        SimpleNamespace(store=lambda data: None)
+                    ).result(timeout=5)
+                self.assertEqual(finalizers, [True])
+                self.assertNotIn(stream, worker._streams)
+
+        for asynchronous in (False, True):
+            with self.subTest(asynchronous=asynchronous):
+                check(asynchronous)
+
     def test_constructor_and_event_encoding(self):
         with self.assertRaises(TypeError):
             StreamingResponse(b"buffered")

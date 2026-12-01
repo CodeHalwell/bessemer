@@ -84,6 +84,20 @@ pub(crate) fn read_exact_at(file: &File, mut buffer: &mut [u8], mut offset: u64)
     Ok(())
 }
 
+pub(crate) fn spool_file(directory: &Path, purpose: &str) -> io::Result<File> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_nanos());
+    let path = directory.join(format!(
+        ".bessemer-{purpose}-{}-{}-{nanos}",
+        std::process::id(),
+        SEQUENCE.fetch_add(1, Ordering::Relaxed)
+    ));
+    anonymous_file(&path)
+}
+
 /// Create a private temporary file at `path` that disappears when its last
 /// handle closes. POSIX unlinks it at once; Windows cannot delete an open
 /// file, so it is opened delete-on-close instead.

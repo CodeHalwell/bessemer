@@ -24,6 +24,7 @@ from types import AsyncGeneratorType, SimpleNamespace
 from typing import Any, Self
 
 from . import otel
+from ._asgi import _Body as _ASGIBody
 from ._cpu import cpu_budget
 from ._model_plan import model_plan
 from ._threads import ContextThreadPoolExecutor, SyncPool
@@ -272,6 +273,7 @@ class _SyncFuture(asyncio.Future):
 
 
 _END = object()
+_STAGING_FULL = object()
 _SYNC_STREAM_ITEMS = 64
 _SYNC_STREAM_QUANTUM = 0.001
 
@@ -511,13 +513,10 @@ async def _close_iterator(worker, iterator) -> None:
 class _ResponseStream:
     """A streaming body pulled by the native runtime.
 
-    A producer task runs the iterator ahead into a bounded buffer (64 KiB or
-    the response size limit). Each native ``next()`` drains everything already
-    buffered in one thread hop, so small chunks are batched without delaying
-    any chunk that is ready. ``next()`` and ``close()`` are called from Tokio
-    threads and return concurrent futures that complete only after the work on
-    the worker loop has finished, so native admission is held through iterator
-    finalizers, generator-dependency cleanup and background tasks.
+    The native transport requests one chunk at a time with ``next_budgeted``.
+    The task or executor thread that obtains the chunk hands it to the native
+    byte budget before completing the read. The Python-only ``next`` interface
+    batches small chunks in its own bounded buffer.
     """
 
     def __init__(self, worker, response, stack, background, context, request) -> None:
@@ -530,6 +529,9 @@ class _ResponseStream:
         content = response.body_iterator
         self._async = hasattr(content, "__aiter__")
         self._iterator = content.__aiter__() if self._async else iter(content)
+        self._asgi_length = (
+            self._iterator.length if type(self._iterator) is _ASGIBody else None
+        )
         # A sync iterator runs in executor threads; every step and its close
         # share one context so ContextVar changes and tokens survive across
         # chunks, as they do for generator dependencies.
@@ -668,6 +670,83 @@ class _ResponseStream:
             return self._take()
         reader = self._reader = self._loop.create_future()
         return reader
+
+    def next_budgeted(self, admission):
+        return self._submit(lambda: self._pull(admission.store), eager=True)
+
+    def next_asgi(self):
+        # Middleware consumes unbatched bytes in the stream's request context.
+        return self._submit(lambda: self._pull(bytes))
+
+    def _pull_sync(self, store):
+        if self._sync_stop.is_set():
+            return _END
+        chunk = next(self._iterator, _END)
+        if chunk is _END or self._sync_stop.is_set():
+            return _END
+        data = self._chunk_bytes(chunk)
+        if not data:
+            return None
+        token = store(data)
+        return _STAGING_FULL if token is None else token
+
+    async def _pull(self, store):
+        if self._closing or self._finished:
+            await self._done.wait()
+            return None
+        if self._producer is not None:
+            raise RuntimeError("concurrent reads from one response stream")
+        self._producer = asyncio.current_task()
+        current_request.set(self._request)
+        error = None
+        try:
+            if not self._async and self._sync_context is None:
+                self._sync_context = contextvars.copy_context()
+            while True:
+                if self._async:
+                    chunk = await anext(self._iterator, _END)
+                    if chunk is _END:
+                        break
+                    data = self._chunk_bytes(chunk)
+                    if data:
+                        token = store(data)
+                        del chunk, data
+                        if token is None:
+                            raise RuntimeError("streaming response staging is full")
+                        return token
+                else:
+                    token = await self._worker._call_sync(
+                        self._pull_sync,
+                        (store,),
+                        {},
+                        None,
+                        execution_context=self._sync_context,
+                    )
+                    if token is _END:
+                        break
+                    if token is _STAGING_FULL:
+                        raise RuntimeError("streaming response staging is full")
+                    if token is not None:
+                        return token
+                # Empty yields are allowed. Give other requests a chance
+                # even if this iterator never suspends on its own.
+                await asyncio.sleep(0)
+        except asyncio.CancelledError as cancelled:
+            error = cancelled
+        except BaseException as failure:  # noqa: BLE001 -- Report failure to the transport.
+            _log_unhandled("Unhandled %s in a streaming response", failure)
+            error = failure
+            self._error = failure
+        finally:
+            self._producer = None
+        await self._finish(error)
+        if isinstance(error, asyncio.CancelledError):
+            if self._closing:
+                return None
+            raise error
+        if error is not None or self._cleanup_failed:
+            raise RuntimeError("streaming response failed") from None
+        return None
 
     def _finish_quietly(self) -> None:
         """``_finish(None)`` for a stream with nothing to run after its last
@@ -3192,7 +3271,12 @@ class Worker:
             scope = build_scope(request)
             scope[CALL_KEY] = (route_id, arguments, future, request)
             request._scope = scope
-            response = await call_asgi(self._asgi_app, scope, request._body)
+            response = await call_asgi(
+                self._asgi_app,
+                scope,
+                request._body,
+                demand_body=not isinstance(future, _InvocationFuture),
+            )
             if isinstance(response, StreamingResponse):
                 return await self._stream_response(response, request, future)
             return response.to_native(max_bytes=self.max_response_size)

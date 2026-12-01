@@ -307,6 +307,36 @@ class NativeSyncPoolTests(unittest.TestCase):
         except ImportError:
             self.skipTest("native extension is not built")
 
+    def test_every_concurrent_shutdown_waits_for_running_work(self):
+        started, release = threading.Event(), threading.Event()
+        barrier = threading.Barrier(3)
+        returned = threading.Event()
+        executor = ContextThreadPoolExecutor(max_workers=1)
+
+        def work():
+            started.set()
+            release.wait(5)
+
+        def shutdown():
+            barrier.wait(2)
+            executor.shutdown(wait=True)
+            returned.set()
+
+        job = executor.submit(work)
+        self.assertTrue(started.wait(2))
+        callers = [threading.Thread(target=shutdown) for _ in range(2)]
+        for thread in callers:
+            thread.start()
+        try:
+            barrier.wait(2)
+            self.assertFalse(returned.wait(0.1))
+        finally:
+            release.set()
+            for thread in callers:
+                thread.join(2)
+        self.assertTrue(job.done())
+        self.assertFalse(any(thread.is_alive() for thread in callers))
+
     def test_adaptive_policy_is_configured_before_work_only(self):
         from bessemer._native import SyncPool as NativeSyncPool
 

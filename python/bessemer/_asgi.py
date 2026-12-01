@@ -16,6 +16,8 @@ from contextlib import suppress
 from typing import Any
 from urllib.parse import unquote
 
+from .background import BackgroundTask
+from .middleware import _root_path
 from .responses import _FORBIDDEN_HEADERS, Response, StreamingResponse
 
 try:
@@ -47,12 +49,12 @@ def build_scope(request, *, root_path: str | None = None) -> dict[str, Any]:
     return {
         "type": "http",
         "asgi": _ASGI,
-        "http_version": "1.1",
+        "http_version": request.http_version,
         "method": request.method,
         "scheme": request.scheme,
         # The native request path keeps its percent-escapes; ASGI's ``path``
         # is decoded and ``raw_path`` keeps the bytes as sent.
-        "path": unquote(path),
+        "path": unquote(_root_path(request) + path),
         "raw_path": path.encode("latin-1", errors="replace"),
         "query_string": query.encode("latin-1") if query else b"",
         "root_path": root_path,
@@ -78,6 +80,24 @@ def _response_headers(raw) -> list[tuple[str, str]]:
     return headers
 
 
+def _declared_length(raw):
+    lengths = [value for name, value in raw if name.lower() == b"content-length"]
+    if len(lengths) == 1 and len(lengths[0]) <= 20 and lengths[0].isdigit():
+        length = int(lengths[0])
+        if length < 1 << 64:
+            return length
+    return None
+
+
+class _HeadResponse(Response):
+    def __init__(self, status, headers, raw):
+        super().__init__(status_code=status, headers=headers)
+        self.length = _declared_length(raw)
+
+    def to_native(self, *, max_bytes=None):
+        return self.status_code, self.length, self.headers.raw, "head"
+
+
 class _Exchange:
     """One call of an ASGI app: its receive and send channels.
 
@@ -86,10 +106,22 @@ class _Exchange:
     ``receive`` reports ``http.disconnect``.
     """
 
-    def __init__(self, app, scope: dict[str, Any], body: bytes) -> None:
+    def __init__(
+        self,
+        app,
+        scope: dict[str, Any],
+        body: bytes,
+        *,
+        mounted=False,
+        demand_body=False,
+    ) -> None:
         self._body = body
+        self.head = scope.get("method") == "HEAD"
+        self._demand_body = demand_body or mounted
+        self.delivered = asyncio.Event() if mounted else None
         self._received = False
         self._queue: asyncio.Queue = asyncio.Queue(maxsize=1)
+        self._next_demand: asyncio.Event | None = None
         self._finished = asyncio.Event()
         self.error: BaseException | None = None
         self.task = asyncio.get_running_loop().create_task(self._run(app, scope))
@@ -101,7 +133,7 @@ class _Exchange:
             raise
         except BaseException as error:  # noqa: BLE001 -- Reported to the reader.
             self.error = error
-        await self._queue.put(_DONE)
+        await self._queue.put((_DONE, None))
 
     async def receive(self) -> dict[str, Any]:
         if not self._received:
@@ -113,10 +145,23 @@ class _Exchange:
     async def send(self, message: dict[str, Any]) -> None:
         if self._finished.is_set():
             raise OSError("the response has already finished")
-        await self._queue.put(message)
+        body = message["type"] == "http.response.body"
+        more = body and message.get("more_body", False)
+        start = message["type"] == "http.response.start"
+        demand = asyncio.Event() if more or (start and self._demand_body) else None
+        await self._queue.put((message, demand))
+        del message
+        if demand is not None:
+            # Allow the ASGI producer to advance only on the next pull. A
+            # full queue alone still lets it generate another large chunk.
+            await demand.wait()
+        elif body and self.delivered is not None:
+            await self.delivered.wait()
 
     async def _next(self):
-        message = await self._queue.get()
+        if self._next_demand is not None:
+            self._next_demand.set()
+        message, self._next_demand = await self._queue.get()
         if message is _DONE and self.error is not None:
             # Raised once, and held nowhere afterwards: the traceback names
             # this exchange's frames, so keeping the error (here or in a
@@ -137,12 +182,18 @@ class _Exchange:
                 await task
 
     async def _complete(self) -> None:
-        """Let the app finish (Starlette runs response background tasks after
-        the last body message) before the response is handed back."""
         self._finished.set()
         while (message := await self._next()) is not _DONE:
             if message.get("type") == "http.response.body" and message.get("body"):
                 raise RuntimeError("an ASGI app sent body after the response ended")
+
+    async def finish_delivery(self):
+        self._finished.set()
+        self.delivered.set()
+        await self.task
+        if self.error is not None:
+            error, self.error = self.error, None
+            raise error
 
     async def response(self) -> Response:
         try:
@@ -158,7 +209,14 @@ class _Exchange:
         if start.get("type") != "http.response.start":
             raise RuntimeError("an ASGI app must send http.response.start first")
         status = start["status"]
-        headers = _response_headers(start.get("headers", ()))
+        raw = start.get("headers", ())
+        headers = _response_headers(raw)
+        if self._demand_body and not self.head and status not in (204, 205, 304):
+            return StreamingResponse(
+                _Body(self, length=_declared_length(raw)),
+                status_code=status,
+                headers=headers,
+            )
         chunks: list[bytes] = []
         while True:
             message = await self._next()
@@ -169,15 +227,20 @@ class _Exchange:
             chunk = bytes(message.get("body", b""))
             if not message.get("more_body", False):
                 chunks.append(chunk)
-                await self._complete()
+                if self.delivered is None:
+                    await self._complete()
                 break
             if chunk:
+                if self.head:
+                    await self._close()
+                    return _HeadResponse(status, headers, raw)
                 chunks.append(chunk)
                 return StreamingResponse(
                     _Body(self, chunks), status_code=status, headers=headers
                 )
-        response = Response(b"".join(chunks), status_code=status, headers=headers)
-        return response
+        if self.head:
+            return _HeadResponse(status, headers, raw)
+        return Response(b"".join(chunks), status_code=status, headers=headers)
 
 
 class _Body:
@@ -186,9 +249,13 @@ class _Body:
     Closing it, even before the first chunk was read, stops the app.
     """
 
-    def __init__(self, exchange: _Exchange, first: list[bytes]) -> None:
+    def __init__(
+        self, exchange: _Exchange, first: list[bytes] | None = None, *, length=None
+    ) -> None:
         self._exchange = exchange
         self._first = first
+        self.length = self._remaining = length
+        self._last = False
         self._ended = False
 
     def __aiter__(self):
@@ -197,27 +264,41 @@ class _Body:
     async def __anext__(self) -> bytes:
         if self._first:
             return self._first.pop(0)
+        if self._ended:
+            raise StopAsyncIteration
         exchange = self._exchange
         try:
-            while not self._ended:
+            while not self._last:
                 message = await exchange._next()
                 if message is _DONE:
+                    if self._remaining:
+                        raise RuntimeError(
+                            "ASGI response is shorter than its Content-Length"
+                        )
                     break
                 if message.get("type") != "http.response.body":
                     raise RuntimeError(
                         "an ASGI app sent an unexpected response message"
                     )
                 chunk = bytes(message.get("body", b""))
-                if not message.get("more_body", False):
-                    self._ended = True
-                    await exchange._complete()
+                self._last = not message.get("more_body", False)
+                if self._remaining is not None:
+                    self._remaining -= len(chunk)
+                    if self._remaining < 0 or (self._last and self._remaining):
+                        del chunk, message
+                        raise RuntimeError(
+                            "ASGI response body disagrees with its Content-Length"
+                        )
                 if chunk:
                     return chunk
+            if self._last and exchange.delivered is None:
+                await exchange._complete()
         except BaseException:
             await exchange._close()
             raise
         self._ended = True
-        await exchange._close()
+        if exchange.delivered is None:
+            await exchange._close()
         raise StopAsyncIteration
 
     async def aclose(self) -> None:
@@ -225,15 +306,16 @@ class _Body:
         await self._exchange._close()
 
 
-async def call_asgi(app, scope: dict[str, Any], body: bytes) -> Response:
+async def call_asgi(
+    app, scope: dict[str, Any], body: bytes, *, demand_body=False
+) -> Response:
     """Run an ASGI app for one request and return its response.
 
-    A response sent in one body message comes back buffered; one sent in
-    several comes back as a ``StreamingResponse`` that keeps pulling from the
-    app as the client reads. An exception before the response started is
-    raised here, so it becomes the route's error.
+    The native transport takes the headers at response.start and requests
+    each body message on demand. The Python-only caller also supports
+    buffered responses. Errors before response.start become route errors.
     """
-    return await _Exchange(app, scope, body).response()
+    return await _Exchange(app, scope, body, demand_body=demand_body).response()
 
 
 def _encode_json(value: Any, limit: int | None) -> bytes:
@@ -279,13 +361,22 @@ async def send_envelope(
         # leaves or middleware fails at any send, close it to completion
         # before the failure propagates.
         try:
+            if body._asgi_length is not None:
+                headers.append(
+                    (b"content-length", str(body._asgi_length).encode("ascii"))
+                )
             await send(
                 {"type": "http.response.start", "status": status, "headers": headers}
             )
-            while (chunk := await body._next()) is not None:
-                await send(
-                    {"type": "http.response.body", "body": chunk, "more_body": True}
-                )
+            if scope is not None and scope["method"] == "HEAD":
+                await close_stream(body)
+            else:
+                while (chunk := await body.next_asgi()) is not None:
+                    sent = send(
+                        {"type": "http.response.body", "body": chunk, "more_body": True}
+                    )
+                    del chunk
+                    await sent
             await send({"type": "http.response.body", "body": b"", "more_body": False})
         except BaseException:
             await close_stream(body)
@@ -299,7 +390,7 @@ async def send_envelope(
             # completion before the finally block can close the handle.
             status, headers = await worker._call_sync(
                 body.prepare,
-                (status, headers, scope["headers"], scope["method"] == "HEAD"),
+                (status, headers, scope["headers"], scope["method"]),
                 {},
                 future,
             )
@@ -307,16 +398,26 @@ async def send_envelope(
                 {"type": "http.response.start", "status": status, "headers": headers}
             )
             while chunk := await worker._call_sync(body.read_chunk, (), {}, future):
-                await send(
+                sent = send(
                     {
                         "type": "http.response.body",
                         "body": bytes(chunk),
                         "more_body": True,
                     }
                 )
+                del chunk
+                await sent
             await send({"type": "http.response.body", "body": b"", "more_body": False})
         finally:
             body.close()
+        return
+    if kind == "head":
+        if body is not None:
+            headers.append((b"content-length", str(body).encode("ascii")))
+        await send(
+            {"type": "http.response.start", "status": status, "headers": headers}
+        )
+        await send({"type": "http.response.body", "body": b""})
         return
     if kind == "json":
         body = _encode_json(body, limit)
@@ -384,9 +485,10 @@ def mount_endpoint(asgi_app, prefix: str):
     As in Starlette, ``path`` stays the full path and ``root_path`` gains the
     mount prefix (with any prefix of the mounts above it).
     """
+    from .params import Depends
     from .request import Request
 
-    async def endpoint(request):
+    async def mounted_exchange(request):
         owner = request.app
         outer = getattr(request, "_scope", None)
         if outer is None:
@@ -397,8 +499,20 @@ def mount_endpoint(asgi_app, prefix: str):
             scope = dict(outer)
             scope["root_path"] = outer.get("root_path", "") + prefix
             scope.pop(CALL_KEY, None)
-        return await call_asgi(asgi_app, scope, await request.body())
+        exchange = _Exchange(asgi_app, scope, await request.body(), mounted=True)
+        try:
+            yield exchange
+        finally:
+            await exchange._close()
 
-    endpoint.__annotations__ = {"request": Request}
+    mounted_exchange.__annotations__ = {"request": Request}
+    dependency = Depends(mounted_exchange)
+
+    async def endpoint(exchange=dependency):
+        response = await exchange.response()
+        if not exchange.task.done():
+            response.background = BackgroundTask(exchange.finish_delivery)
+        return response
+
     endpoint.__name__ = f"mount_{prefix.strip('/').replace('/', '_') or 'root'}"
     return endpoint

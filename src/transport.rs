@@ -9,7 +9,7 @@ use axum::{
     http::{HeaderValue, Request, StatusCode, Uri, Version, header},
     response::Response,
 };
-use bytes::{Bytes, BytesMut};
+use bytes::{Buf, Bytes, BytesMut};
 use hyper::{
     server::conn::{http1, http2},
     service::service_fn,
@@ -629,19 +629,34 @@ struct TrackedBody {
     _stream: ActiveStream,
     pending: Option<Bytes>,
     progress: Arc<StreamProgress>,
-    headers: Option<HeaderDeliveries>,
+    headers_only: bool,
 }
 
-// Only empty responses need this queue: nonempty bodies retain tracked chunks.
-// The I/O owner holds it independently of Http2Activity to avoid an Arc cycle.
-type HeaderDeliveries = Arc<Mutex<Vec<Arc<StreamProgress>>>>;
+type PendingFlush = Mutex<Vec<FlushDelivery>>;
+type Deliveries = Arc<PendingFlush>;
 
-struct HeaderDelivery<S> {
+struct FlushDelivery(Option<crate::deferred::AfterResponse>);
+
+impl FlushDelivery {
+    fn finish(mut self) {
+        self.0.take().unwrap().finish(true);
+    }
+}
+
+impl Drop for FlushDelivery {
+    fn drop(&mut self) {
+        if let Some(after) = self.0.take() {
+            after.finish(false);
+        }
+    }
+}
+
+struct FlushIo<S> {
     io: S,
     flushed: Arc<std::sync::atomic::AtomicBool>,
 }
 
-impl<S: AsyncRead + Unpin> AsyncRead for HeaderDelivery<S> {
+impl<S: AsyncRead + Unpin> AsyncRead for FlushIo<S> {
     fn poll_read(
         mut self: std::pin::Pin<&mut Self>,
         cx: &mut std::task::Context<'_>,
@@ -651,7 +666,7 @@ impl<S: AsyncRead + Unpin> AsyncRead for HeaderDelivery<S> {
     }
 }
 
-impl<S: AsyncWrite + Unpin> AsyncWrite for HeaderDelivery<S> {
+impl<S: AsyncWrite + Unpin> AsyncWrite for FlushIo<S> {
     fn poll_write(
         mut self: std::pin::Pin<&mut Self>,
         cx: &mut std::task::Context<'_>,
@@ -698,19 +713,17 @@ impl Drop for TrackedBody {
     fn drop(&mut self) {
         // Finished or abandoned: what hyper still holds is all there is.
         self.progress.rest();
-        if let Some(headers) = &self.headers {
-            headers.lock().unwrap().push(self.progress.clone());
-            // The connection may have flushed between queuing the headers and
-            // dropping this body. Poll it once more to acknowledge that flush.
-            self.progress.activity.changed.notify_one();
+        if self.headers_only {
+            self.progress.at_end.store(true, Ordering::Release);
         }
     }
 }
 
 struct StreamProgress {
     sending: Mutex<Sending>,
-    after: Mutex<Option<crate::deferred::AfterResponse>>,
-    completed: std::sync::atomic::AtomicBool,
+    after: Mutex<Option<(crate::deferred::AfterResponse, Weak<PendingFlush>)>>,
+    abandoned: std::sync::atomic::AtomicBool,
+    at_end: std::sync::atomic::AtomicBool,
     activity: Arc<Http2Activity>,
 }
 
@@ -756,31 +769,47 @@ impl Sending {
     }
 }
 
+/// h2 advances a Buf as it encodes or writes its payload. A reset drops the unread remainder.
 struct TrackedChunk {
     data: Bytes,
+    length: usize,
     progress: Arc<StreamProgress>,
 }
 
-impl AsRef<[u8]> for TrackedChunk {
-    fn as_ref(&self) -> &[u8] {
-        &self.data
+impl Buf for TrackedChunk {
+    fn chunk(&self) -> &[u8] {
+        self.data.chunk()
+    }
+
+    fn remaining(&self) -> usize {
+        self.data.remaining()
+    }
+
+    fn advance(&mut self, count: usize) {
+        self.data.advance(count);
     }
 }
 
 impl Drop for TrackedChunk {
     fn drop(&mut self) {
+        if self.length == 0 {
+            return;
+        }
+        if self.data.has_remaining() {
+            self.progress.abandoned.store(true, Ordering::Release);
+        }
         let mut sending = self.progress.sending.lock().unwrap();
         sending.held -= 1;
         if let Some(owed) = sending.owed.as_mut() {
             owed.progress = Instant::now();
-            owed.released += self.data.len() as u64;
+            owed.released += (self.length - self.data.len()) as u64;
         }
         sending.settle();
     }
 }
 
 impl hyper::body::Body for TrackedBody {
-    type Data = bytes::Bytes;
+    type Data = TrackedChunk;
     type Error = axum::Error;
 
     fn poll_frame(
@@ -792,16 +821,26 @@ impl hyper::body::Body for TrackedBody {
             None => match std::pin::Pin::new(&mut self.body).poll_frame(context) {
                 std::task::Poll::Ready(Some(Ok(frame))) => match frame.into_data() {
                     Ok(data) => data,
-                    Err(frame) => return std::task::Poll::Ready(Some(Ok(frame))),
-                },
-                other => {
-                    if self.headers.is_none() && matches!(other, std::task::Poll::Ready(None)) {
-                        self.progress.completed.store(true, Ordering::Release);
+                    Err(frame) => {
+                        let trailers = frame.into_trailers().expect("non-data frame");
+                        self.progress.at_end.store(true, Ordering::Release);
+                        return std::task::Poll::Ready(Some(Ok(hyper::body::Frame::trailers(
+                            trailers,
+                        ))));
                     }
-                    // Nothing ready, or nothing left: the peer is not being
-                    // waited for beyond the chunks hyper holds.
+                },
+                std::task::Poll::Ready(Some(Err(error))) => {
                     self.progress.rest();
-                    return other;
+                    return std::task::Poll::Ready(Some(Err(error)));
+                }
+                std::task::Poll::Ready(None) => {
+                    self.progress.rest();
+                    self.progress.at_end.store(true, Ordering::Release);
+                    return std::task::Poll::Ready(None);
+                }
+                std::task::Poll::Pending => {
+                    self.progress.rest();
+                    return std::task::Poll::Pending;
                 }
             },
         };
@@ -811,13 +850,9 @@ impl hyper::body::Body for TrackedBody {
         }
         let last = self.pending.is_none() && self.body.is_end_stream();
         if last {
-            self.progress.completed.store(true, Ordering::Release);
+            self.progress.at_end.store(true, Ordering::Release);
         }
-        let chunk = if chunk.is_empty() {
-            chunk
-        } else {
-            self.progress.track(chunk)
-        };
+        let chunk = self.progress.track(chunk);
         if last {
             self.progress.rest();
         }
@@ -853,7 +888,8 @@ impl Http2Activity {
         let progress = Arc::new(StreamProgress {
             sending: Mutex::default(),
             after: Mutex::new(None),
-            completed: std::sync::atomic::AtomicBool::new(false),
+            at_end: false.into(),
+            abandoned: false.into(),
             activity: self.clone(),
         });
         let mut streams = self.streams.lock().unwrap();
@@ -879,8 +915,15 @@ impl Http2Activity {
 
 impl Drop for StreamProgress {
     fn drop(&mut self) {
-        if let Some(after) = self.after.get_mut().unwrap().take() {
-            after.finish(self.completed.load(Ordering::Acquire));
+        if let Some((after, queue)) = self.after.get_mut().unwrap().take() {
+            let delivery = FlushDelivery(Some(after));
+            if self.at_end.load(Ordering::Acquire)
+                && !self.abandoned.load(Ordering::Acquire)
+                && let Some(queue) = queue.upgrade()
+            {
+                queue.lock().unwrap().push(delivery);
+                self.activity.changed.notify_one();
+            }
         }
     }
 }
@@ -893,7 +936,15 @@ impl StreamProgress {
         sending.settle();
     }
 
-    fn track(self: &Arc<Self>, data: Bytes) -> Bytes {
+    fn track(self: &Arc<Self>, data: Bytes) -> TrackedChunk {
+        let chunk = TrackedChunk {
+            length: data.len(),
+            data,
+            progress: self.clone(),
+        };
+        if chunk.length == 0 {
+            return chunk;
+        }
         let mut sending = self.sending.lock().unwrap();
         sending.held += 1;
         sending.more = true;
@@ -907,10 +958,7 @@ impl StreamProgress {
         }
         drop(sending);
         self.activity.changed.notify_one();
-        Bytes::from_owner(TrackedChunk {
-            data,
-            progress: self.clone(),
-        })
+        chunk
     }
 }
 
@@ -936,27 +984,25 @@ where
     }
 }
 
-// Snapshot before polling h2. Headers queued concurrently must wait for a
-// subsequent poll to drain h2's queues. A later blocked write invalidates an
-// earlier successful flush in the same poll.
-fn poll_header_delivery<F, T, E>(
+// Only work queued before this poll can be covered by its final socket flush.
+fn poll_delivery<F, T, E>(
     connection: std::pin::Pin<&mut F>,
-    pending_headers: &HeaderDeliveries,
+    pending_deliveries: &Deliveries,
     flushed: &std::sync::atomic::AtomicBool,
     cx: &mut std::task::Context<'_>,
 ) -> std::task::Poll<Result<T, E>>
 where
     F: std::future::Future<Output = Result<T, E>>,
 {
-    let waiting = std::mem::take(&mut *pending_headers.lock().unwrap());
+    let waiting = std::mem::take(&mut *pending_deliveries.lock().unwrap());
     flushed.store(false, Ordering::Release);
     let result = connection.poll(cx);
     if !matches!(result, std::task::Poll::Ready(Err(_))) && flushed.load(Ordering::Acquire) {
-        for progress in waiting {
-            progress.completed.store(true, Ordering::Release);
+        for delivery in waiting {
+            delivery.finish();
         }
     } else {
-        pending_headers.lock().unwrap().extend(waiting);
+        pending_deliveries.lock().unwrap().extend(waiting);
     }
     result
 }
@@ -975,13 +1021,13 @@ async fn serve_http2<S, F>(
     F: Fn() + Send + Sync + 'static,
 {
     let mut stopped = context.stop.clone();
-    let headers = HeaderDeliveries::default();
+    let deliveries = Deliveries::default();
     let flushed = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let io = HeaderDelivery {
+    let io = FlushIo {
         io,
         flushed: flushed.clone(),
     };
-    let pending_headers = headers.clone();
+    let pending_deliveries = deliveries.clone();
     // Keep the socket floor for headers as well as each stream's body floor.
     // Multiplexed socket writes retain their existing write-burst scope.
     let io = crate::http1::SendDeadline::new(io, limits.send_timeout)
@@ -1006,7 +1052,7 @@ async fn serve_http2<S, F>(
             let context = context.clone();
             let activity = activity.clone();
             let sessions = sessions.clone();
-            let headers = headers.clone();
+            let deliveries = deliveries.clone();
             let body_waits = body_waits.clone();
             let file_chunks = file_chunks.clone();
             // Dropped with the stream, including when the client resets it.
@@ -1045,18 +1091,19 @@ async fn serve_http2<S, F>(
                 };
                 on_response();
                 let progress = activity.track_stream();
-                *progress.after.lock().unwrap() = response
+                let after = response
                     .extensions_mut()
                     .remove::<crate::deferred::AfterResponse>();
-                let headers = (hyper::body::Body::is_end_stream(response.body())
-                    && progress.after.lock().unwrap().is_some())
-                .then_some(headers);
+                let headers_only =
+                    after.is_some() && hyper::body::Body::is_end_stream(response.body());
+                *progress.after.lock().unwrap() =
+                    after.map(|after| (after, Arc::downgrade(&deliveries)));
                 Ok::<_, std::convert::Infallible>(response.map(|body| TrackedBody {
                     body,
                     _stream: stream,
                     pending: None,
                     progress,
-                    headers,
+                    headers_only,
                 }))
             }
         })
@@ -1078,7 +1125,7 @@ async fn serve_http2<S, F>(
     let deadline = loop {
         let retained_until = activity.deadline(limits.send_timeout, limits.min_send_rate);
         tokio::select! {
-            _ = std::future::poll_fn(|cx| poll_header_delivery(connection.as_mut(), &pending_headers, &flushed, cx)) => return,
+            _ = std::future::poll_fn(|cx| poll_delivery(connection.as_mut(), &pending_deliveries, &flushed, cx)) => return,
             // Open streams may finish within the drain deadline.
             _ = stopped.wait_for(|stopped| *stopped) => break limits.graceful_timeout,
             _ = activity.changed.notified() => {}
@@ -1112,7 +1159,7 @@ async fn serve_http2<S, F>(
     let _ = tokio::time::timeout(
         deadline,
         std::future::poll_fn(|cx| {
-            poll_header_delivery(connection.as_mut(), &pending_headers, &flushed, cx)
+            poll_delivery(connection.as_mut(), &pending_deliveries, &flushed, cx)
         }),
     )
     .await;
@@ -1642,11 +1689,21 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn empty_http2_delivery_waits_for_header_write_and_rejects_abandonment() {
+    async fn http2_background_waits_for_delivery_and_rejects_abandonment() {
         use pyo3::prelude::*;
         Python::initialize();
-        for head in [true, false] {
+        for (head, data, zero_window) in [
+            (true, "", false),
+            (false, "", false),
+            (false, "body", false),
+            (false, "body", true),
+        ] {
             for delivered in [true, false] {
+                if zero_window && delivered {
+                    continue;
+                }
+                let polled = Arc::new(Notify::new());
+                let produced = polled.clone();
                 let (after, events) = Python::attach(|py| {
                     let module = PyModule::from_code(py,
                         c"events = []\nclass Done:\n def add_done_callback(self, callback): callback(self)\ndef start(handles, sent):\n events.append(sent)\n return Done()\n",
@@ -1672,10 +1729,15 @@ mod tests {
                     get(move || {
                         let after = after.clone();
                         let gate = handler_gate.clone();
+                        let produced = produced.clone();
                         async move {
                             gate.blocked.store(true, Ordering::Release);
-                            let mut response = Response::new(Body::empty());
-                            if !head {
+                            let body = Body::from(data).map_frame(move |frame| {
+                                produced.notify_one();
+                                frame
+                            });
+                            let mut response = Response::new(Body::new(body));
+                            if !head && data.is_empty() {
                                 *response.status_mut() = StatusCode::NO_CONTENT;
                             }
                             response.extensions_mut().insert(after);
@@ -1717,12 +1779,13 @@ mod tests {
                         _stream: None,
                     },
                 ));
-                let (mut sender, client) = hyper::client::conn::http2::handshake(
-                    TokioExecutor::new(),
-                    TokioIo::new(client_io),
-                )
-                .await
-                .unwrap();
+                let mut builder = hyper::client::conn::http2::Builder::new(TokioExecutor::new());
+                if zero_window {
+                    builder.initial_stream_window_size(0);
+                }
+                let (mut sender, client) =
+                    builder.handshake(TokioIo::new(client_io)).await.unwrap();
+                let _keep_alive = sender.clone();
                 let client = tokio::spawn(client);
                 let request = Request::builder()
                     .method(if head { "HEAD" } else { "GET" })
@@ -1734,22 +1797,32 @@ mod tests {
                     .await
                     .unwrap();
                 Python::attach(|py| assert_eq!(events.bind(py).len().unwrap(), 0));
-                gate.fail.store(!delivered, Ordering::Release);
+                gate.fail
+                    .store(!delivered && !zero_window, Ordering::Release);
                 gate.blocked.store(false, Ordering::Release);
                 if let Some(waiter) = gate.waiter.lock().unwrap().take() {
                     waiter.wake();
                 }
-                if delivered {
+                if zero_window {
+                    let response = response.await.unwrap().unwrap();
+                    tokio::time::timeout(Duration::from_secs(2), polled.notified())
+                        .await
+                        .unwrap();
+                    drop(response);
+                } else if delivered {
                     let response = response.await.unwrap().unwrap();
                     assert_eq!(
                         response.status(),
-                        if head {
+                        if head || !data.is_empty() {
                             StatusCode::OK
                         } else {
                             StatusCode::NO_CONTENT
                         }
                     );
-                    response.into_body().collect().await.unwrap();
+                    assert_eq!(
+                        response.into_body().collect().await.unwrap().to_bytes(),
+                        data
+                    );
                 } else {
                     assert!(response.await.unwrap().is_err());
                 }
@@ -2148,10 +2221,11 @@ mod tests {
         let activity = Arc::new(Http2Activity::default());
         let progress = activity.track_stream();
         let began = Instant::now();
-        let first = progress.track(Bytes::from_static(b"first"));
-        let second = progress.track(Bytes::from_static(b"second"));
+        let mut first = progress.track(Bytes::from_static(b"first"));
+        let mut second = progress.track(Bytes::from_static(b"second"));
         assert_eq!(activity.deadline(timeout, 0), Some(began + timeout));
         tokio::time::advance(Duration::from_millis(80)).await;
+        first.advance(first.remaining());
         drop(first);
         // A chunk written out is progress: the idle clock starts again.
         assert_eq!(
@@ -2159,6 +2233,7 @@ mod tests {
             Some(began + Duration::from_millis(180))
         );
         tokio::time::advance(Duration::from_millis(80)).await;
+        second.advance(second.remaining());
         drop(second);
         // Hyper holds nothing, but the body has not said it has nothing
         // more: the peer is still being waited for.
@@ -2193,6 +2268,7 @@ mod tests {
         for taken in 1..=3u32 {
             tokio::time::advance(Duration::from_millis(90)).await;
             let next = progress.track(Bytes::from_static(b"0123456789"));
+            held.advance(held.remaining());
             drop(std::mem::replace(&mut held, next));
             let idle = Instant::now() + timeout;
             assert_eq!(activity.deadline(timeout, 0), Some(idle));
@@ -2208,6 +2284,7 @@ mod tests {
         for _ in 0..50 {
             tokio::time::advance(Duration::from_millis(90)).await;
             let next = fast.track(Bytes::from(vec![0u8; 1000]));
+            held.advance(held.remaining());
             drop(std::mem::replace(&mut held, next));
             assert!(
                 fast.sending
