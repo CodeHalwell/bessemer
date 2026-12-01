@@ -2,3 +2,4 @@
 benchmarks/results/** -whitespace linguist-generated=true
 deploy/qualification/**/*.json linguist-generated=true
 tests/security/results/** -whitespace linguist-generated=true
+scripts/release_tag.sh text eol=lf

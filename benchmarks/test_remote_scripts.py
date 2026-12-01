@@ -23,6 +23,8 @@ class RemoteScriptsTests(unittest.TestCase):
             PATH=f"{self.bin}:{os.environ['PATH']}",
             LOG=str(self.log),
             HOME=str(self.root),
+            BENCH_HOME=str(self.root / "bench"),
+            PREFIX="bessemer-bench",
             PROJECT="fixture",
             OUT_DIR=str(self.root / "results"),
             TRANSPORT="ssh",

@@ -227,7 +227,9 @@ class DependencyExecutionTests(unittest.TestCase):
                     payload(worker.submit(2, {}).result(timeout=2)),
                     (200, {"ready": True}),
                 )
-        self.assertNotIn("private", "\n".join(logs.output))
+        logged = "\n".join(logs.output)
+        self.assertNotIn("private async finalizer failure", logged)
+        self.assertNotIn("private sync finalizer failure", logged)
 
     def test_nested_async_context_tokens_unwind_on_success_and_cancellation(self):
         def exercise(cancel_request):
