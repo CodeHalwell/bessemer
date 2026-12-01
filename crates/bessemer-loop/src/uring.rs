@@ -237,6 +237,8 @@ impl BufRing {
                 BUF_COUNT as usize * BUF_SIZE,
             )));
         }
+        #[cfg(test)]
+        tests::BUFFER_RELEASES.set(tests::BUFFER_RELEASES.get() + 1);
     }
 }
 
@@ -313,6 +315,8 @@ struct Ring {
     /// A submission that could not be queued: the ring is failed, and the
     /// pump's next turn reports it so every connection ends.
     failed: Option<io::Error>,
+    failure: Option<String>,
+    accept_wakers: std::collections::HashMap<RawFd, Waker>,
 }
 
 impl Ring {
@@ -340,9 +344,6 @@ impl Ring {
                 ));
             }
         }
-        // Multishot recv (6.0) and DEFER_TASKRUN (6.1) imply buffer rings
-        // (5.19), but a failure here is still a reason to fall back.
-        let bufs = BufRing::new(&ring).map_err(|error| context(error, "provided-buffer ring"))?;
         let eventfd = unsafe { libc::eventfd(0, libc::EFD_NONBLOCK | libc::EFD_CLOEXEC) };
         if eventfd < 0 {
             return Err(io::Error::last_os_error());
@@ -352,6 +353,7 @@ impl Ring {
         ring.submitter()
             .register_eventfd(eventfd.as_raw_fd())
             .map_err(|error| context(error, "io_uring eventfd"))?;
+        let bufs = BufRing::new(&ring).map_err(|error| context(error, "provided-buffer ring"))?;
         static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         Ok(Box::new(Ring {
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
@@ -368,6 +370,8 @@ impl Ring {
             pump_waker: None,
             pump_alive: Arc::new(AtomicBool::new(false)),
             failed: None,
+            failure: None,
+            accept_wakers: Default::default(),
         }))
     }
 
@@ -779,7 +783,30 @@ impl Ring {
 
 impl Drop for Ring {
     fn drop(&mut self) {
-        let _ = self.ring.submitter().unregister_buf_ring(BGID);
+        if self
+            .conns
+            .iter()
+            .any(|conn| conn.recv_armed || conn.sending)
+        {
+            for conn in &mut self.conns {
+                conn.abandon = true;
+                conn.dropped = true;
+            }
+            // Single issuer without SQPOLL: submit queued I/O before cancelling it.
+            if self.ring.submit().is_ok() && self.ring.submission().is_empty() {
+                let _ = self.ring.submitter().register_sync_cancel(
+                    Some(types::Timespec::new().sec(1)),
+                    types::CancelBuilder::any(),
+                );
+                let _ = self.turn();
+            }
+        }
+        // A final CQE proves the kernel has finished with that operation's memory.
+        if !self.conns.iter().any(|conn| conn.recv_armed)
+            && self.ring.submitter().unregister_buf_ring(BGID).is_ok()
+        {
+            self.bufs.release();
+        }
         for conn in &mut self.conns {
             if conn.open {
                 unsafe { libc::close(conn.fd) };
@@ -790,10 +817,6 @@ impl Drop for Ring {
                 std::mem::forget(std::mem::take(&mut conn.out));
             }
         }
-        // The kernel tears the ring down asynchronously after its descriptor
-        // closes and could still complete a recv that already selected a
-        // buffer, so the buffer memory is left allocated. This only happens
-        // when the loop's thread exits.
     }
 }
 
@@ -803,13 +826,16 @@ fn context(error: io::Error, what: &str) -> io::Error {
 
 /// Make sure this thread has a ring and the current runtime has a pump task.
 /// Must be called inside the loop's runtime, on its thread.
-fn ensure_ring() -> io::Result<()> {
+fn ensure_ring() -> io::Result<u64> {
     RING.with(|cell| {
         let mut slot = cell.borrow_mut();
         if slot.is_none() {
             *slot = Some(Ring::new()?);
         }
         let ring = slot.as_deref_mut().expect("ring");
+        if let Some(error) = &ring.failure {
+            return Err(io::Error::other(error.clone()));
+        }
         if !ring.pump_alive.load(Ordering::Acquire) {
             let duplicate =
                 unsafe { libc::fcntl(ring.eventfd.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 0) };
@@ -826,9 +852,9 @@ fn ensure_ring() -> io::Result<()> {
             ring.pump_alive = alive.clone();
             ring.pump_waker = None;
             ring.kicked = false;
-            tokio::spawn(pump(eventfd, alive));
+            tokio::spawn(pump(eventfd, PumpGuard(alive)));
         }
-        Ok(())
+        Ok(ring.id)
     })
 }
 
@@ -841,8 +867,7 @@ impl Drop for PumpGuard {
     }
 }
 
-async fn pump(eventfd: AsyncFd<OwnedFd>, alive: Arc<AtomicBool>) {
-    let _guard = PumpGuard(alive);
+async fn pump(eventfd: AsyncFd<OwnedFd>, _guard: PumpGuard) {
     let mut wake: Vec<Waker> = Vec::new();
     let mut alarm = std::pin::pin!(tokio::time::sleep(std::time::Duration::ZERO));
     loop {
@@ -932,6 +957,9 @@ async fn pump(eventfd: AsyncFd<OwnedFd>, alive: Arc<AtomicBool>) {
 }
 
 fn fail_all(ring: &mut Ring, error: &io::Error) {
+    ring.failure = Some(format!("io_uring pump stopped: {error}"));
+    ring.wake
+        .extend(ring.accept_wakers.drain().map(|(_, waker)| waker));
     let code = error.raw_os_error().unwrap_or(libc::EIO);
     for conn in ring.conns.iter_mut().filter(|conn| conn.open) {
         conn.read_error.get_or_insert(code);
@@ -953,6 +981,7 @@ fn borrowed(fd: RawFd) -> ManuallyDrop<std::net::TcpStream> {
 /// documentation), so any number of workers can share the listening socket.
 pub struct Listener {
     listener: AsyncFd<std::net::TcpListener>,
+    ring: u64,
 }
 
 impl Listener {
@@ -961,9 +990,10 @@ impl Listener {
     pub fn new(
         listener: std::net::TcpListener,
     ) -> Result<Self, (std::net::TcpListener, io::Error)> {
-        if let Err(error) = ensure_ring() {
-            return Err((listener, error));
-        }
+        let ring = match ensure_ring() {
+            Ok(ring) => ring,
+            Err(error) => return Err((listener, error)),
+        };
         // A worker that loses the race for a connection must get EAGAIN, not
         // block. The flag is on the shared open file, which every worker
         // already sets for the same reason.
@@ -972,7 +1002,7 @@ impl Listener {
         }
         // SAFETY: the AsyncFd owns the listener for its whole life.
         match unsafe { AsyncFd::register_with_interest(listener, tokio::io::Interest::READABLE) } {
-            Ok(listener) => Ok(Self { listener }),
+            Ok(listener) => Ok(Self { listener, ring }),
             Err(error) => Err(error.into_parts()),
         }
     }
@@ -982,6 +1012,17 @@ impl Listener {
     }
 
     pub fn poll_accept(&self, cx: &mut Context<'_>) -> Poll<io::Result<(Stream, SocketAddr)>> {
+        with_own(self.ring, |ring| {
+            if let Some(error) = &ring.failure {
+                return Err(io::Error::other(error.clone()));
+            }
+            let waker = ring
+                .accept_wakers
+                .entry(self.listener.as_raw_fd())
+                .or_insert_with(|| cx.waker().clone());
+            waker.clone_from(cx.waker());
+            Ok(())
+        })??;
         let (fd, peer) = loop {
             let mut ready = match self.listener.poll_read_ready(cx) {
                 Poll::Ready(Ok(ready)) => ready,
@@ -1014,6 +1055,14 @@ impl Listener {
 
     pub async fn accept(&self) -> io::Result<(Stream, SocketAddr)> {
         std::future::poll_fn(|cx| self.poll_accept(cx)).await
+    }
+}
+
+impl Drop for Listener {
+    fn drop(&mut self) {
+        let _ = with_own(self.ring, |ring| {
+            ring.accept_wakers.remove(&self.listener.as_raw_fd())
+        });
     }
 }
 
@@ -1351,8 +1400,20 @@ mod tests {
     use std::io::{Read, Write};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+    thread_local! {
+        pub(super) static BUFFER_RELEASES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    fn unavailable(error: io::Error) {
+        assert!(
+            std::env::var_os("REQUIRE_IO_URING_TESTS").is_none(),
+            "io_uring required for this test: {error}"
+        );
+        eprintln!("io_uring unavailable, skipping: {error}");
+    }
+
     /// Run `serve` on a current-thread runtime with an io_uring listener,
-    /// or return None where io_uring is unavailable (a seccomp filter).
+    /// or return false where io_uring is unavailable.
     fn with_server<F, Fut>(serve: F, client: impl FnOnce(SocketAddr) + Send + 'static) -> bool
     where
         F: FnOnce(Listener) -> Fut,
@@ -1369,7 +1430,7 @@ mod tests {
             let listener = match Listener::new(std_listener) {
                 Ok(listener) => listener,
                 Err((_, error)) => {
-                    eprintln!("io_uring unavailable, skipping: {error}");
+                    unavailable(error);
                     return false;
                 }
             };
@@ -1390,6 +1451,76 @@ mod tests {
             stream.write_all(&buf[..n]).await.unwrap();
         }
         stream.shutdown().await.unwrap();
+    }
+
+    #[test]
+    fn pump_failure_wakes_the_listener_before_another_accept() {
+        with_server(
+            |listener| async move {
+                tokio::spawn(async {
+                    with(|ring| {
+                        ring.failed = Some(io::Error::other("test failure"));
+                        ring.kick();
+                    })
+                    .unwrap();
+                });
+                let accepted =
+                    tokio::time::timeout(std::time::Duration::from_secs(2), listener.accept())
+                        .await
+                        .unwrap();
+                let err = accepted.err().expect("accept must report the pump failure");
+                assert_eq!(err.to_string(), "io_uring pump stopped: test failure");
+                assert_eq!(err.raw_os_error(), None);
+                assert!(listener.accept().await.is_err());
+                assert!(ensure_ring().is_err());
+            },
+            |_| {},
+        );
+    }
+
+    #[test]
+    fn dropping_an_idle_ring_releases_its_buffer_mapping() {
+        let ring = match Ring::new() {
+            Ok(ring) => ring,
+            Err(error) => return unavailable(error),
+        };
+        let before = BUFFER_RELEASES.get();
+        drop(ring);
+        assert_eq!(BUFFER_RELEASES.get(), before + 1);
+    }
+
+    #[test]
+    fn dropping_a_ring_drains_pending_receive_before_freeing_buffers() {
+        let (done, hold_peer) = std::sync::mpsc::channel();
+        with_server(
+            |listener| async move {
+                let (stream, _) = listener.accept().await.unwrap();
+                tokio::time::timeout(std::time::Duration::from_secs(2), async {
+                    while !with(|ring| {
+                        ring.conns[stream.slot as usize].recv_armed
+                            && ring.ring.submission().is_empty()
+                    })
+                    .unwrap()
+                    {
+                        tokio::task::yield_now().await;
+                    }
+                })
+                .await
+                .unwrap();
+                let before = BUFFER_RELEASES.get();
+                let ring = RING.with(|cell| cell.borrow_mut().take()).unwrap();
+                drop(ring);
+                assert_eq!(BUFFER_RELEASES.get(), before + 1);
+                drop(stream);
+                done.send(()).unwrap();
+            },
+            move |addr| {
+                let _peer = std::net::TcpStream::connect(addr).unwrap();
+                hold_peer
+                    .recv_timeout(std::time::Duration::from_secs(5))
+                    .unwrap();
+            },
+        );
     }
 
     #[test]

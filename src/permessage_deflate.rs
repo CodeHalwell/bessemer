@@ -39,7 +39,7 @@ fn accept(offer: &str) -> Option<Agreement> {
     }
     let mut seen = Vec::new();
     let mut server_window_bits = None;
-    let mut client_window_bits_offered = false;
+    let mut client_window_bits = None;
     for part in parts {
         let (name, value) = match part.split_once('=') {
             Some((name, value)) => (name.trim(), Some(value.trim().trim_matches('"'))),
@@ -54,10 +54,9 @@ fn accept(offer: &str) -> Option<Agreement> {
             ("server_max_window_bits", Some(value)) => {
                 server_window_bits = Some(window_bits(value)?);
             }
-            ("client_max_window_bits", None) => client_window_bits_offered = true,
+            ("client_max_window_bits", None) => client_window_bits = Some(15),
             ("client_max_window_bits", Some(value)) => {
-                window_bits(value)?;
-                client_window_bits_offered = true;
+                client_window_bits = Some(window_bits(value)?);
             }
             _ => return None,
         }
@@ -71,10 +70,8 @@ fn accept(offer: &str) -> Option<Agreement> {
     if let Some(bits) = server_window_bits {
         response.push_str(&format!("; server_max_window_bits={bits}"));
     }
-    // Inflating with the largest window accepts whatever the client uses, so
-    // its window is never limited; the parameter is only acknowledged.
-    if client_window_bits_offered {
-        response.push_str("; client_max_window_bits=15");
+    if let Some(bits) = client_window_bits {
+        response.push_str(&format!("; client_max_window_bits={bits}"));
     }
     Some(Agreement {
         server_window_bits: server_window_bits.unwrap_or(15),
@@ -209,6 +206,8 @@ mod tests {
         // The browser default: client_max_window_bits without a value.
         let browser = agreement("permessage-deflate; client_max_window_bits").unwrap();
         assert!(browser.response.ends_with("; client_max_window_bits=15"));
+        let small = agreement("permessage-deflate; client_max_window_bits=12").unwrap();
+        assert!(small.response.ends_with("; client_max_window_bits=12"));
         let limited = agreement("permessage-deflate; server_max_window_bits=10").unwrap();
         assert_eq!(limited.server_window_bits, 10);
         assert!(limited.response.contains("server_max_window_bits=10"));

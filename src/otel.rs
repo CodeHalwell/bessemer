@@ -531,7 +531,13 @@ fn spawn(
                 }]});
                 let body = Bytes::from(body.to_string());
                 match runtime.block_on(export(&target, tls.as_ref(), &headers, body)) {
-                    Ok(()) => failing = false,
+                    Ok(rejected) => {
+                        dropped.fetch_add(rejected.min(count), Ordering::Relaxed);
+                        if rejected > 0 && !failing {
+                            diagnostic!("Bessemer OpenTelemetry: collector rejected {rejected} spans");
+                        }
+                        failing = rejected > 0;
+                    }
                     Err(error) => {
                         dropped.fetch_add(count, Ordering::Relaxed);
                         if !failing {
@@ -556,7 +562,7 @@ async fn export(
     tls: Option<&Arc<rustls::ClientConfig>>,
     headers: &[(HeaderName, HeaderValue)],
     body: Bytes,
-) -> Result<(), String> {
+) -> Result<u64, String> {
     tokio::time::timeout(EXPORT_TIMEOUT, async {
         let stream = TcpStream::connect((target.host.as_str(), target.port))
             .await
@@ -584,7 +590,7 @@ async fn post<S>(
     target: &Target,
     headers: &[(HeaderName, HeaderValue)],
     body: Bytes,
-) -> Result<(), String>
+) -> Result<u64, String>
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
@@ -608,18 +614,47 @@ where
             .await
             .map_err(|error| format!("request failed: {error}"))?;
         let status = response.status();
-        // Drain a bounded response so the connection closes cleanly.
-        let _ = Limited::new(response.into_body(), MAX_RESPONSE)
-            .collect()
-            .await;
         if !status.is_success() {
             return Err(format!("the collector answered {status}"));
         }
-        Ok(())
+        let body = Limited::new(response.into_body(), MAX_RESPONSE)
+            .collect()
+            .await
+            .map_err(|error| format!("invalid export response: {error}"))?
+            .to_bytes();
+        rejected_spans(&body)
     }
     .await;
     driver.abort();
     result
+}
+
+fn rejected_spans(body: &[u8]) -> Result<u64, String> {
+    if body.is_empty() {
+        return Ok(0);
+    }
+    let response: Value =
+        serde_json::from_slice(body).map_err(|error| format!("invalid OTLP response: {error}"))?;
+    let response = response.as_object().ok_or("invalid OTLP response object")?;
+    let Some(partial) = response
+        .get("partialSuccess")
+        .filter(|value| !value.is_null())
+    else {
+        return Ok(0);
+    };
+    let partial = partial
+        .as_object()
+        .ok_or("invalid OTLP partialSuccess object")?;
+    let Some(value) = partial
+        .get("rejectedSpans")
+        .filter(|value| !value.is_null())
+    else {
+        return Ok(0);
+    };
+    value
+        .as_u64()
+        .or_else(|| value.as_str()?.parse().ok())
+        .ok_or_else(|| "invalid OTLP rejectedSpans count".into())
 }
 
 #[cfg(test)]
@@ -842,6 +877,18 @@ mod tests {
     }
 
     #[test]
+    fn collector_rejections_accept_protobuf_json_integer_encodings() {
+        assert_eq!(rejected_spans(b"{}").unwrap(), 0);
+        assert!(rejected_spans(b"[]").is_err());
+        assert!(rejected_spans(br#"{"partialSuccess":1}"#).is_err());
+        assert_eq!(
+            rejected_spans(br#"{"partialSuccess":{"rejectedSpans":2}}"#).unwrap(),
+            2
+        );
+        assert!(rejected_spans(br#"{"partialSuccess":{"rejectedSpans":"bad"}}"#).is_err());
+    }
+
+    #[test]
     fn spans_are_batched_and_posted_as_otlp_json() {
         let runtime = tokio::runtime::Runtime::new().unwrap();
         let listener = runtime
@@ -867,7 +914,7 @@ mod tests {
                         .unwrap();
                     if body.len() >= length {
                         socket
-                            .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\n{}")
+                            .write_all(b"HTTP/1.1 200 OK\r\nconnection: close\r\n\r\n{\"partialSuccess\":{\"rejectedSpans\":\"1\"}}")
                             .await
                             .unwrap();
                         return text.into_owned();
@@ -896,6 +943,7 @@ mod tests {
         tracer.flush(Duration::from_secs(5));
         assert!(flushing.elapsed() < Duration::from_millis(900));
         let request = runtime.block_on(received).unwrap();
+        assert_eq!(tracer.dropped.load(Ordering::Relaxed), 1);
         let (head, body) = request.split_once("\r\n\r\n").unwrap();
         assert!(head.starts_with("POST /v1/traces HTTP/1.1"));
         assert!(

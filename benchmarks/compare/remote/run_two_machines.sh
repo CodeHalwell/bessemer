@@ -42,41 +42,61 @@ if [ -n "$(git -C "$repo" status --porcelain)" ]; then
   echo "warning: uncommitted changes are not shipped; benchmarking $commit" >&2
 fi
 work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
+server_dir=
+client_dir=
+cleanup() {
+  if [[ -n $server_dir ]]; then
+    remote "$server" "cd '$server_dir' && { if test -f agent.pid; then kill \"\$(cat agent.pid)\" 2>/dev/null || true; fi; } && rm -rf -- '$server_dir'" || true
+  fi
+  if [[ -n $client_dir ]]; then remote "$client" "rm -rf -- '$client_dir'" || true; fi
+  rm -rf -- "$work"
+}
+trap cleanup EXIT
 git -C "$repo" archive --format=tar.gz -o "$work/bessemer.tar.gz" HEAD
 
+workspace() {
+  local path
+  path=$(remote "$1" 'mktemp -d /tmp/bessemer.XXXXXXXXXX') || return 1
+  [[ $path =~ ^/tmp/bessemer\.[[:alnum:]]{10}$ ]] || return 1
+  printf '%s' "$path"
+}
+
+ship() {
+  copy "$work/bessemer.tar.gz" "$1:$2/source.tar.gz"
+  remote "$1" "tar -xzf '$2/source.tar.gz' -C '$2'"
+}
+
 echo "== shipping $commit and bootstrapping both hosts"
-for host in "$server" "$client"; do
-  copy "$work/bessemer.tar.gz" "$host:bessemer.tar.gz"
-  remote "$host" 'rm -rf ~/bessemer && mkdir ~/bessemer && tar -xzf ~/bessemer.tar.gz -C ~/bessemer'
-done
-remote "$server" 'cd ~/bessemer && benchmarks/compare/remote/bootstrap.sh server' >"$work/server.log" 2>&1 &
+server_dir=$(workspace "$server")
+client_dir=$(workspace "$client")
+ship "$server" "$server_dir"
+ship "$client" "$client_dir"
+remote "$server" "cd '$server_dir' && BENCH_HOME='$server_dir/bench' benchmarks/compare/remote/bootstrap.sh server" >"$work/server.log" 2>&1 &
 server_pid=$!
-remote "$client" 'cd ~/bessemer && benchmarks/compare/remote/bootstrap.sh client' >"$work/client.log" 2>&1 &
+remote "$client" "cd '$client_dir' && BENCH_HOME='$client_dir/bench' benchmarks/compare/remote/bootstrap.sh client" >"$work/client.log" 2>&1 &
 client_pid=$!
-wait "$server_pid" || { tail -50 "$work/server.log"; exit 1; }
-wait "$client_pid" || { tail -50 "$work/client.log"; exit 1; }
+bootstrap_failed=0
+wait "$server_pid" || { tail -50 "$work/server.log"; bootstrap_failed=1; }
+wait "$client_pid" || { tail -50 "$work/client.log"; bootstrap_failed=1; }
+if (( bootstrap_failed )); then exit 1; fi
 
 token=$(python3 -c 'import secrets; print(secrets.token_hex(24))')
 echo "== starting the agent on $server_ip:$AGENT_PORT"
-# Track the agent by PID file: `pkill -f server_agent.py` would also match the
-# remote shell running this very command line and kill it.
-stop_agent='[ -f ~/agent.pid ] && kill "$(cat ~/agent.pid)" 2>/dev/null; rm -f ~/agent.pid; true'
-remote "$server" "$stop_agent; cd ~/bessemer/benchmarks/compare && \
-  { ulimit -n 65535 2>/dev/null || true; } && exec env BENCH_AGENT_TOKEN=$token nohup ~/bench/venv/bin/python server_agent.py \
-  --python ~/bench/venv/bin/python --axum axum_app/target/release/axum-compare \
-  --listen $server_ip:$AGENT_PORT --bind $server_ip >~/agent.log 2>&1 </dev/null & echo \$! >~/agent.pid"
-trap 'remote "$server" "$stop_agent" || true; rm -rf "$work"' EXIT
+remote "$server" "cd '$server_dir/benchmarks/compare' || exit 1
+  ulimit -n 65535 2>/dev/null || true
+  BENCH_AGENT_TOKEN=$token nohup '$server_dir/bench/venv/bin/python' server_agent.py \
+  --python '$server_dir/bench/venv/bin/python' --axum axum_app/target/release/axum-compare \
+  --listen $server_ip:$AGENT_PORT --bind $server_ip >'$server_dir/agent.log' 2>&1 </dev/null & echo \$! >'$server_dir/agent.pid'"
 
 extra=""
 for arg in "$@"; do extra+=" $(printf '%q' "$arg")"; done
 echo "== running the comparison from the client"
-remote "$client" "cd ~/bessemer/benchmarks/compare && { ulimit -n 65535 2>/dev/null || true; } && \
+remote "$client" "cd '$client_dir/benchmarks/compare' && { ulimit -n 65535 2>/dev/null || true; } && \
   BENCH_AGENT_TOKEN=$token python3 run_compare.py --oha ~/.cargo/bin/oha \
-  --agent http://$server_ip:$AGENT_PORT --out ~/results.json$extra"
+  --agent http://$server_ip:$AGENT_PORT --out '$client_dir/results.json'$extra"
 
 mkdir -p "$out_dir"
-copy "$client:results.json" "$out_dir/raw.json"
+copy "$client:$client_dir/results.json" "$out_dir/raw.json"
 python3 "$repo/benchmarks/compare/summarise.py" "$out_dir/raw.json" >"$out_dir/summary.md"
 echo "== results in $out_dir (commit $commit)"
 cat "$out_dir/summary.md"

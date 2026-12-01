@@ -221,11 +221,10 @@ and differs from Starlette in these ways:
   application it wraps, as from a Starlette app. There is no
   `ServerErrorMiddleware` in the stack: if no middleware answers the error,
   the catch-all handler (for `Exception` or `500`) or the built-in `500`
-  does, after the outermost middleware has seen it. A middleware that sends
-  a response and then re-raises the error, as Starlette's own
-  `ServerErrorMiddleware` does, has failed as far as the runtime can tell:
-  its response is discarded and the error is answered the same way. A
-  middleware that answers an error should not re-raise it.
+  does, after the outermost middleware has seen it. Once middleware sends
+  `http.response.start`, the native transport can send those headers. An
+  exception during the remaining body ends the stream. A middleware that
+  answers an error should return after sending its response.
 - It can only be added to the outermost app, not to a mounted `App`.
 - It moves every Python route of the app off the native fast path, since
   each request becomes an ASGI call. An app without ASGI middleware is

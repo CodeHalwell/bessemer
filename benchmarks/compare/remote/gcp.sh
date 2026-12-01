@@ -29,19 +29,26 @@ region=${ZONE%-*}
 server=$PREFIX-server
 client=$PREFIX-client
 policy=$PREFIX-placement
+created_server=false
+created_client=false
+created_policy=false
+run_id=$(python3 -c 'import uuid; print(uuid.uuid4().hex)')
 gc() { gcloud --project "$PROJECT" "$@"; }
 
 up() {
   if ! gc compute resource-policies describe "$policy" --region "$region" >/dev/null 2>&1; then
     gc compute resource-policies create group-placement "$policy" \
-      --region "$region" --collocation collocated
+      --region "$region" --collocation collocated --description "bessemer-bench-$run_id"
+    created_policy=true
   fi
   common=(--zone "$ZONE" --image-family ubuntu-2404-lts-amd64 --image-project ubuntu-os-cloud
     --boot-disk-size 50GB --boot-disk-type pd-balanced --resource-policies "$policy"
-    --maintenance-policy TERMINATE --labels purpose=bessemer-bench)
+    --maintenance-policy TERMINATE --labels "purpose=bessemer-bench,run=$run_id")
   gc compute instances create "$server" "${common[@]}" --machine-type "$SERVER_TYPE" \
     --threads-per-core "$SERVER_THREADS_PER_CORE"
+  created_server=true
   gc compute instances create "$client" "${common[@]}" --machine-type "$CLIENT_TYPE"
+  created_client=true
   echo "waiting for SSH"
   for host in "$server" "$client"; do
     for _ in $(seq 30); do
@@ -60,18 +67,53 @@ run() {
 }
 
 down() {
-  gc compute instances delete "$server" "$client" --zone "$ZONE" --quiet || true
-  gc compute resource-policies delete "$policy" --region "$region" --quiet || true
+  local name owner entry actual purpose found=
+  for name in "$server" "$client"; do
+    entry=$(gc compute instances list --zones "$ZONE" \
+      --filter="name=$name" --format='value(name,labels.purpose,labels.run)') || return 1
+    [[ -n $entry ]] || continue
+    IFS=$'\t' read -r actual purpose owner <<< "$entry"
+    if [[ $actual != "$name" || $purpose != bessemer-bench || ! $owner =~ ^[0-9a-f]{32}$ ||
+          ( -n $found && $owner != "$found" ) ]]; then
+      echo "refusing cleanup: cannot establish ownership of $name" >&2
+      return 1
+    fi
+    found=$owner
+    if [[ $name == "$server" ]]; then created_server=true; else created_client=true; fi
+  done
+  [[ -n $found ]] || return 0
+  run_id=$found
+  created_policy=true
+  cleanup_run
+}
+
+cleanup_run() {
+  local name owner failed=0
+  for name in "$server" "$client"; do
+    if [[ $name == "$server" && $created_server == false ]] ||
+       [[ $name == "$client" && $created_client == false ]]; then continue; fi
+    owner=$(gc compute instances describe "$name" --zone "$ZONE" --format='value(labels.run)') || { failed=1; continue; }
+    if [[ $owner == "$run_id" ]]; then
+      gc compute instances delete "$name" --zone "$ZONE" --quiet || failed=1
+    fi
+  done
+  if $created_policy; then
+    owner=$(gc compute resource-policies describe "$policy" --region "$region" --format='value(description)') || return 1
+    if [[ $owner == "bessemer-bench-$run_id" ]]; then
+      gc compute resource-policies delete "$policy" --region "$region" --quiet || failed=1
+    fi
+  fi
+  return "$failed"
 }
 
 action=${1:-}
 shift || true
 case "$action" in
-  up) up ;;
+  up) trap 'cleanup_run || exit 1' EXIT; up; trap - EXIT ;;
   run) run "$@" ;;
   down) down ;;
   all)
-    trap down EXIT
+    trap 'cleanup_run || exit 1' EXIT
     up
     run "$@"
     ;;

@@ -248,6 +248,7 @@ struct ServerState {
     max_response_size: usize,
     request_bytes: budget::ByteBudget,
     response_bytes: budget::ByteBudget,
+    stream_spill_bytes: streaming::SpillBudget,
     /// The shared places of HTTP/2 streams waiting for more of their bodies,
     /// which hold no admission slot: `max_connections` of them, beyond each
     /// connection's own (see `budget::BodyWaits`).
@@ -432,12 +433,13 @@ fn routes_from_python(routes: &Bound<'_, PyAny>, max_connections: usize) -> PyRe
                     .map_or(Ok(false), |v| v.extract())?,
             });
         }
+        let root_path = item
+            .get_item("root_path")
+            .map_or(Ok(String::new()), |v| v.extract())?;
         output.push(Route {
             id,
             path,
-            root_path: item
-                .get_item("root_path")
-                .map_or(Ok(String::new()), |v| v.extract())?,
+            root_path: root_path.clone(),
             method,
             health: kind == "health",
             static_body: if kind == "static" {
@@ -460,8 +462,13 @@ fn routes_from_python(routes: &Bound<'_, PyAny>, max_connections: usize) -> PyRe
                 let html: bool = field(&item, "html")?.extract()?;
                 let cache_control: Option<String> = field(&item, "cache_control")?.extract()?;
                 Some(Arc::new(
-                    static_files::StaticDir::new(&directory, html, cache_control.as_deref())
-                        .map_err(PyValueError::new_err)?,
+                    static_files::StaticDir::new(
+                        &directory,
+                        html,
+                        cache_control.as_deref(),
+                        &root_path,
+                    )
+                    .map_err(PyValueError::new_err)?,
                 ))
             } else {
                 None
@@ -759,10 +766,29 @@ fn decode_response(
     } else {
         "json".to_owned()
     };
+    if kind == "head" && head {
+        let length: Option<u64> = result.get_item(1)?.extract()?;
+        let mut response = Response::new(empty_unknown_length());
+        if matches!(status, 204 | 205 | 304) {
+            headers.remove(header::CONTENT_TYPE);
+        } else if let Some(length) = length {
+            headers.insert(header::CONTENT_LENGTH, HeaderValue::from(length));
+        }
+        *response.status_mut() = StatusCode::from_u16(status).unwrap();
+        *response.headers_mut() = headers;
+        return Ok(response);
+    }
     if kind == "stream" {
         // The Tokio request task starts (or, for HEAD, closes) the stream; the
         // admission travels with it until the Python iterator is finished.
-        let handle = result.get_item(1)?.unbind();
+        let handle = result.get_item(1)?;
+        if let Some(length) = handle.getattr_opt(pyo3::intern!(handle.py(), "_asgi_length"))?
+            && let Some(length) = length.extract::<Option<u64>>()?
+        {
+            // The ASGI iterator checks each chunk against the declared length.
+            headers.insert(header::CONTENT_LENGTH, HeaderValue::from(length));
+        }
+        let handle = handle.unbind();
         let admission = admission
             .take()
             .ok_or_else(|| PyValueError::new_err("stream admission already released"))?;
@@ -844,10 +870,17 @@ pub(crate) fn set_head_length(headers: &mut HeaderMap, length: usize) {
         .or_insert_with(|| HeaderValue::from(length));
 }
 
+fn empty_unknown_length() -> Body {
+    Body::new(http_body_util::StreamBody::new(
+        http_body_util::BodyStream::new(Body::empty()),
+    ))
+}
+
 /// What a `needs_request` route's Python `Request` is built from. Python
 /// receives it as a `RequestHead` and converts each part on first use.
 struct RequestMetadata {
     method: String,
+    version: axum::http::Version,
     path: String,
     query_string: String,
     headers: HeaderMap,
@@ -877,6 +910,14 @@ struct RequestInfo {
     /// When the request's head was received: the one clock reading that its
     /// deadline and its telemetry start from.
     received: std::time::Instant,
+}
+
+fn asgi_http_version(version: axum::http::Version) -> &'static str {
+    match version {
+        axum::http::Version::HTTP_10 => "1.0",
+        axum::http::Version::HTTP_2 => "2",
+        _ => "1.1",
+    }
 }
 
 fn header_text(value: &HeaderValue) -> Cow<'_, str> {
@@ -1107,7 +1148,7 @@ async fn handle(
             // The bare mount prefix (`/site`) has no catch-all segment.
             request.uri().path().ends_with('/').then(String::new)
         }) else {
-            return static_files::redirect_to_directory(request.uri());
+            return static_files::redirect_to_directory(request.uri(), &route.root_path);
         };
         let mut response = Box::pin(
             files.serve(
@@ -1115,7 +1156,7 @@ async fn handle(
                 request.uri(),
                 static_files::FileRequest::new(
                     request.headers(),
-                    head,
+                    request.method(),
                     request.extensions().get::<budget::FileChunks>(),
                 )
                 .with_preview(file_preview),
@@ -1643,6 +1684,7 @@ async fn handle(
         let metadata = if route.needs_request {
             Some(Box::new(RequestMetadata {
                 method: request.method().to_string(),
+                version: request.version(),
                 path: request.uri().path().to_owned(),
                 query_string: raw_query.to_owned(),
                 headers: headers.clone(),
@@ -1727,14 +1769,13 @@ async fn handle(
                 *response.body_mut() = if head {
                     // Closed unread: a HEAD states no length the GET has not.
                     drop(stream);
-                    Body::new(http_body_util::StreamBody::new(
-                        http_body_util::BodyStream::new(Body::empty()),
-                    ))
+                    empty_unknown_length()
                 } else {
                     // Each chunk must arrive within the route timeout of the previous one.
                     Body::new(streaming::start(
                         stream,
                         state.response_bytes.clone(),
+                        state.stream_spill_bytes.clone(),
                         timeout,
                     ))
                 };
@@ -1750,7 +1791,7 @@ async fn handle(
                     response,
                     static_files::FileRequest::new(
                         headers,
-                        head,
+                        request.method(),
                         request.extensions().get::<budget::FileChunks>(),
                     )
                     .with_preview(file_preview),
@@ -1835,10 +1876,12 @@ async fn handle_websocket(
     let cookies = cookies::parse(headers);
     let request_path = request.uri().path().to_owned();
     let query_string = request.uri().query().unwrap_or("").to_owned();
+    let http_version = asgi_http_version(request.version());
     let timeout = route.timeout.unwrap_or(state.request_timeout);
     let metadata = move |py: Python<'_>| -> PyResult<Py<PyDict>> {
         let data = PyDict::new(py);
         data.set_item("method", "GET")?;
+        data.set_item("http_version", http_version)?;
         data.set_item("path", request_path)?;
         data.set_item("query_string", query_string)?;
         data.set_item("headers", header_pairs)?;
@@ -2264,6 +2307,7 @@ fn serve(
         max_response_size,
         request_bytes: budget::ByteBudget::new(max_request_bytes_in_flight),
         response_bytes: budget::ByteBudget::new(max_response_bytes_in_flight),
+        stream_spill_bytes: streaming::SpillBudget::new(max_response_bytes_in_flight),
         body_waits: budget::BodyWaits::new(max_connections),
         request_timeout,
         deadlines: deadline::Deadlines::default(),
@@ -2783,6 +2827,7 @@ mod tests {
                     max_response_size: 64,
                     request_bytes: request_bytes.clone(),
                     response_bytes: response_bytes.clone(),
+                    stream_spill_bytes: crate::streaming::SpillBudget::new(64),
                     body_waits: budget::BodyWaits::new(1),
                     request_timeout: Duration::from_secs(1),
                     deadlines: deadline::Deadlines::default(),
@@ -2956,6 +3001,7 @@ mod tests {
                 max_response_size: 64,
                 request_bytes: request_bytes.clone(),
                 response_bytes: budget::ByteBudget::new(64),
+                stream_spill_bytes: crate::streaming::SpillBudget::new(64),
                 body_waits: budget::BodyWaits::new(1),
                 request_timeout: Duration::from_secs(1),
                 deadlines: deadline::Deadlines::default(),
@@ -3019,6 +3065,7 @@ mod tests {
                     max_response_size: 64,
                     request_bytes: request_bytes.clone(),
                     response_bytes: budget::ByteBudget::new(64),
+                    stream_spill_bytes: crate::streaming::SpillBudget::new(64),
                     body_waits: budget::BodyWaits::new(1),
                     request_timeout: Duration::from_secs(1),
                     deadlines: deadline::Deadlines::default(),
@@ -3092,6 +3139,7 @@ mod tests {
                 max_response_size: 64,
                 request_bytes: request_bytes.clone(),
                 response_bytes: response_bytes.clone(),
+                stream_spill_bytes: crate::streaming::SpillBudget::new(64),
                 body_waits: budget::BodyWaits::new(1),
                 request_timeout: Duration::from_secs(1),
                 deadlines: deadline::Deadlines::default(),

@@ -25,6 +25,8 @@ SELECTORS = (
 ROOT_INPUTS = (
     "Dockerfile",
     ".dockerignore",
+    "LICENSE-MIT",
+    "LICENSE-APACHE",
     "Cargo.toml",
     "Cargo.lock",
     "build.rs",

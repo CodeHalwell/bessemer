@@ -300,6 +300,7 @@ def _native_mapping(values) -> Mapping[str, str]:
 
 # How each lazily converted attribute of a native request is made.
 _NATIVE_PARTS: dict[str, Callable[[Any], Any]] = {
+    "http_version": lambda head: head.http_version(),
     "headers": _native_headers,
     "path_params": lambda head: _native_mapping(head.path_params()),
     "_cookies": lambda head: _native_mapping(head.cookies()),
@@ -336,6 +337,7 @@ class Request:
         metadata = {} if metadata is None else metadata
         get = metadata.get
         self.method = get("method", "GET")
+        self.http_version = get("http_version", "1.1")
         self.path = get("path", "/")
         self.scheme = (
             app._testclient_scheme
@@ -397,6 +399,7 @@ class Request:
         """
         self = cls.__new__(cls)
         self.method = method
+        self.http_version = "1.1"
         self.path = path
         self.scheme = "http"
         self.query_string = ""

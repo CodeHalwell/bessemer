@@ -38,7 +38,11 @@ def build_app():
 
     @app.get("/where")
     async def where(request: Request):
-        return {"scheme": request.scheme, "host": request.headers["host"]}
+        return {
+            "scheme": request.scheme,
+            "host": request.headers["host"],
+            "version": request.scope["http_version"],
+        }
 
     @app.post("/echo")
     async def echo(request: Request):
@@ -387,7 +391,12 @@ class HTTP2Tests(unittest.TestCase):
             )  # fmt: skip
             self.assertEqual(version, "2")
             self.assertEqual(
-                body, {"scheme": "https", "host": f"localhost:{client._port}"}
+                body,
+                {
+                    "scheme": "https",
+                    "host": f"localhost:{client._port}",
+                    "version": "2",
+                },
             )
             body, version = curl(
                 "--http2", "--cacert", self.cert, "-w", "\n%{http_version}",
@@ -401,8 +410,10 @@ class HTTP2Tests(unittest.TestCase):
             )  # fmt: skip
             self.assertEqual(version, "2")
             self.assertEqual(body["scheme"], "http")
+            self.assertEqual(body["version"], "2")
             # HTTP/1.1 clients share the port.
             self.assertEqual(client.get("/where").json()["scheme"], "http")
+            self.assertEqual(client.get("/where").json()["version"], "1.1")
 
     @unittest.skipUnless(curl_speaks_http2(), "requires curl with HTTP/2")
     def test_files_transfer_over_http2_with_buffered_and_streamed_compression(self):

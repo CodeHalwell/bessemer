@@ -1090,6 +1090,10 @@ pub(crate) struct RequestHead {
 
 #[pymethods]
 impl RequestHead {
+    fn http_version(&self) -> &'static str {
+        crate::asgi_http_version(self.metadata.version)
+    }
+
     /// `(method, path, scheme, query_string, request_id)`. The request id
     /// falls back to the last `x-request-id` header, as `Request` does for
     /// metadata without one.
@@ -1689,6 +1693,7 @@ mod tests {
         let mut head = RequestHead {
             metadata: Box::new(RequestMetadata {
                 method: "GET".into(),
+                version: axum::http::Version::HTTP_11,
                 path: "/".into(),
                 query_string: String::new(),
                 headers: HeaderMap::new(),

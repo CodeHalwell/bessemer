@@ -17,7 +17,7 @@ use crate::{
 };
 use axum::{
     body::{Body, Bytes},
-    http::{HeaderMap, HeaderValue, StatusCode, Uri, header},
+    http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header},
     response::Response,
 };
 use http_body::{Frame, SizeHint};
@@ -289,6 +289,7 @@ fn internal_error() -> Response {
 }
 
 pub(crate) struct StaticDir {
+    root_path: String,
     root: PathBuf,
     root_fd: Arc<RootHandle>,
     html: bool,
@@ -300,16 +301,16 @@ pub(crate) struct StaticDir {
 
 pub(crate) struct FileRequest {
     headers: HeaderMap,
-    head: bool,
+    method: Method,
     chunks: Option<FileChunks>,
     preview: Option<FilePreview>,
 }
 
 impl FileRequest {
-    pub(crate) fn new(headers: &HeaderMap, head: bool, chunks: Option<&FileChunks>) -> Self {
+    pub(crate) fn new(headers: &HeaderMap, method: &Method, chunks: Option<&FileChunks>) -> Self {
         Self {
             headers: conditions(headers),
-            head,
+            method: method.clone(),
             chunks: chunks.cloned(),
             preview: None,
         }
@@ -321,8 +322,9 @@ impl FileRequest {
     }
 
     fn wants_probe(&self, response: &Response, length: u64) -> bool {
-        self.preview
-            .is_some_and(|preview| preview.needs_probe(response, length, self.head))
+        self.preview.is_some_and(|preview| {
+            preview.needs_probe(response, length, self.method == Method::HEAD)
+        })
     }
 }
 
@@ -331,6 +333,7 @@ impl StaticDir {
         directory: &str,
         html: bool,
         cache_control: Option<&str>,
+        root_path: &str,
     ) -> Result<Self, String> {
         let root = std::fs::canonicalize(directory)
             .map_err(|_| format!("static directory does not exist: {directory}"))?;
@@ -346,6 +349,7 @@ impl StaticDir {
         Ok(Self {
             root,
             root_fd: Arc::new(root_fd),
+            root_path: root_path.to_owned(),
             html,
             cache_control,
             open: OPEN_FILES.clone(),
@@ -412,7 +416,7 @@ impl StaticDir {
             return not_found();
         };
         if directory && needs_slash {
-            return redirect_to_directory(uri);
+            return redirect_to_directory(uri, &self.root_path);
         }
         let mut response_headers = HeaderMap::new();
         response_headers.insert(header::CONTENT_TYPE, content_type(&logical));
@@ -451,7 +455,7 @@ impl StaticDir {
         let length = metadata.len();
         let modified = metadata.modified().ok();
         if let Some(value) = modified
-            .map(httpdate::fmt_http_date)
+            .and_then(file_http_date)
             .and_then(|value| HeaderValue::from_str(&value).ok())
         {
             response_headers.insert(header::LAST_MODIFIED, value);
@@ -487,7 +491,7 @@ impl StaticDir {
                 .get(header::RANGE)
                 .filter(|_| if_range_matches(headers, &etag, modified))
                 .and_then(|value| value.to_str().ok());
-            if let Some(range) = range {
+            if let Some(range) = range.filter(|_| request.method == Method::GET) {
                 match parse_range(range, length) {
                     Range::Satisfiable(first, last) => {
                         response_headers.insert(
@@ -520,7 +524,7 @@ impl StaticDir {
             encoded: false,
             reselect: None,
         });
-        let body = if request.head {
+        let body = if request.method == Method::HEAD {
             // The length the GET would send, as a header compression can read.
             response_headers.insert(header::CONTENT_LENGTH, HeaderValue::from(size));
             Body::new(Unsent(size))
@@ -528,7 +532,7 @@ impl StaticDir {
             Body::empty()
         };
         let mut response = with_headers(status, response_headers, body);
-        if !request.head {
+        if request.method != Method::HEAD {
             let Some(shared) = self.open.share(file, &metadata) else {
                 return capacity_full();
             };
@@ -657,13 +661,13 @@ fn with_headers(status: StatusCode, headers: HeaderMap, body: Body) -> Response 
     response
 }
 
-pub(crate) fn redirect_to_directory(uri: &Uri) -> Response {
+pub(crate) fn redirect_to_directory(uri: &Uri, root_path: &str) -> Response {
     // A Location starting `//`, or `/\` which browsers read the same way, is
     // a protocol-relative URL that would send the client to another host.
-    if protocol_relative(uri.path()) {
+    if protocol_relative(uri.path()) || protocol_relative(root_path) {
         return not_found();
     }
-    let mut location = format!("{}/", uri.path());
+    let mut location = format!("{root_path}{}/", uri.path());
     if let Some(query) = uri.query() {
         location.push('?');
         location.push_str(query);
@@ -770,7 +774,7 @@ impl PendingFile {
         status: u16,
         headers: RawFileHeaders,
         request_headers: RawFileHeaders,
-        head: bool,
+        method: &str,
     ) -> pyo3::PyResult<(u16, RawFileHeaders)> {
         py.detach(|| {
             let parse = |headers: RawFileHeaders| -> pyo3::PyResult<HeaderMap> {
@@ -794,8 +798,10 @@ impl PendingFile {
                     "file response is closed",
                 ));
             };
+            let method = Method::from_bytes(method.as_bytes())
+                .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?;
             let (mut response, selected) =
-                select_response_file(metadata, response, &parse(request_headers)?, head, None);
+                select_response_file(metadata, response, &parse(request_headers)?, &method, None);
             *remaining = Some(0);
             if let Some((start, length)) = selected {
                 use std::io::{Seek, SeekFrom};
@@ -900,8 +906,13 @@ fn file_response(
     // (see `StaticDir::respond`).
     let original = (exact.is_none() && request.headers.contains_key(header::IF_NONE_MATCH))
         .then(|| (response.status(), response.headers().clone()));
-    let (mut response, selected) =
-        select_response_file(&metadata, response, &request.headers, request.head, exact);
+    let (mut response, selected) = select_response_file(
+        &metadata,
+        response,
+        &request.headers,
+        &request.method,
+        exact,
+    );
     if let Some((start, length)) = selected {
         let Some(shared) = file.share(&open, &metadata) else {
             return capacity_full();
@@ -943,9 +954,11 @@ fn select_response_file(
     metadata: &std::fs::Metadata,
     mut response: Response,
     request_headers: &HeaderMap,
-    head: bool,
+    method: &Method,
     exact: Option<bool>,
 ) -> (Response, Option<(u64, u64)>) {
+    let head = method == Method::HEAD;
+    let retrieval = head || method == Method::GET;
     if matches!(response.status().as_u16(), 204 | 205 | 304) {
         let headers = response.headers_mut();
         headers.remove(header::CONTENT_TYPE);
@@ -957,7 +970,7 @@ fn select_response_file(
     let response_headers = response.headers_mut();
     if !response_headers.contains_key(header::LAST_MODIFIED)
         && let Some(value) = file_modified
-            .map(httpdate::fmt_http_date)
+            .and_then(file_http_date)
             .and_then(|value| HeaderValue::from_str(&value).ok())
     {
         response_headers.insert(header::LAST_MODIFIED, value);
@@ -970,12 +983,14 @@ fn select_response_file(
     let etag = match response_headers.get(header::ETAG).cloned() {
         Some(etag) => etag,
         None => {
-            let etag = entity_tag(length, modified);
+            let etag = entity_tag(length, file_modified);
             response_headers.insert(header::ETAG, etag.clone());
             etag
         }
     };
-    if response.status() == StatusCode::OK && not_modified(request_headers, &etag, modified, exact)
+    if response.status() == StatusCode::OK
+        && (retrieval || request_headers.contains_key(header::IF_NONE_MATCH))
+        && not_modified(request_headers, &etag, modified, exact)
     {
         let response_headers = response.headers_mut();
         let representation = Representation {
@@ -985,6 +1000,10 @@ fn select_response_file(
             reselect: None,
         };
         response_headers.remove(header::CONTENT_LENGTH);
+        if !retrieval {
+            *response.status_mut() = StatusCode::PRECONDITION_FAILED;
+            return (response, None);
+        }
         *response.status_mut() = StatusCode::NOT_MODIFIED;
         response.extensions_mut().insert(representation);
         return (response, None);
@@ -995,7 +1014,7 @@ fn select_response_file(
             .headers_mut()
             .entry(header::ACCEPT_RANGES)
             .or_insert(HeaderValue::from_static("bytes"));
-        if response.status() == StatusCode::OK {
+        if response.status() == StatusCode::OK && method == Method::GET {
             let range = request_headers
                 .get(header::RANGE)
                 .filter(|_| if_range_matches(request_headers, &etag, modified))
@@ -1019,10 +1038,7 @@ fn select_response_file(
                             reselect: None,
                         };
                         response.extensions_mut().insert(representation);
-                        if head {
-                            crate::set_head_length(response.headers_mut(), slice_len as usize);
-                        }
-                        return (response, (!head).then_some((start, slice_len)));
+                        return (response, Some((start, slice_len)));
                     }
                     Range::Unsatisfiable => {
                         let response_headers = response.headers_mut();
@@ -1123,11 +1139,18 @@ fn open_beneath(root: &File, relative: &Path) -> std::io::Result<(File, std::fs:
     Ok((file, metadata))
 }
 
+fn file_http_date(time: SystemTime) -> Option<String> {
+    (time.duration_since(UNIX_EPOCH).ok()?.as_secs() < 253_402_300_800)
+        .then(|| httpdate::fmt_http_date(time))
+}
+
 fn entity_tag(length: u64, modified: Option<SystemTime>) -> HeaderValue {
-    let stamp = modified
-        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
-        .map_or(0, |duration| duration.as_nanos());
-    HeaderValue::from_str(&format!("\"{length:x}-{stamp:x}\"")).unwrap()
+    let stamp = modified.map_or(0, |time| match time.duration_since(UNIX_EPOCH) {
+        Ok(elapsed) => elapsed.as_nanos() as i128,
+        Err(early) => -(early.duration().as_nanos() as i128),
+    });
+    let sign = if stamp < 0 { "-" } else { "" };
+    HeaderValue::from_str(&format!("\"{length:x}-{sign}{:x}\"", stamp.unsigned_abs())).unwrap()
 }
 
 fn weak_equal(a: &[u8], b: &[u8]) -> bool {
@@ -1559,7 +1582,7 @@ mod tests {
     }
 
     fn mount(root: &Path, open: &Arc<OpenFiles>) -> Arc<StaticDir> {
-        let mut files = StaticDir::new(root.to_str().unwrap(), false, None).unwrap();
+        let mut files = StaticDir::new(root.to_str().unwrap(), false, None, "").unwrap();
         files.open = open.clone();
         Arc::new(files)
     }
@@ -1567,7 +1590,7 @@ mod tests {
     async fn get(files: &Arc<StaticDir>, name: &str, headers: &HeaderMap) -> Response {
         let uri: Uri = format!("/{name}").parse().unwrap();
         files
-            .serve(name, &uri, FileRequest::new(headers, false, None))
+            .serve(name, &uri, FileRequest::new(headers, &Method::GET, None))
             .await
     }
 
@@ -1622,7 +1645,7 @@ mod tests {
             .serve(
                 "c",
                 &"/c".parse().unwrap(),
-                FileRequest::new(&headers, true, None),
+                FileRequest::new(&headers, &Method::HEAD, None),
             )
             .await;
         assert_eq!(head.status(), StatusCode::OK);
@@ -1681,7 +1704,7 @@ mod tests {
                     file,
                     metadata,
                     response,
-                    FileRequest::new(&headers, false, None),
+                    FileRequest::new(&headers, &Method::GET, None),
                 )
                 .await
             }
@@ -1811,7 +1834,11 @@ mod tests {
                 &open,
                 move || open_regular(&path),
                 Response::new(Body::empty()),
-                FileRequest::new(&headers, head, None),
+                FileRequest::new(
+                    &headers,
+                    if head { &Method::HEAD } else { &Method::GET },
+                    None,
+                ),
             )
         };
         let mut held = Vec::new();
@@ -1875,11 +1902,11 @@ mod tests {
             let Ok(uri) = path.parse::<Uri>() else {
                 continue;
             };
-            let response = redirect_to_directory(&uri);
+            let response = redirect_to_directory(&uri, "");
             assert_eq!(response.status(), StatusCode::NOT_FOUND, "{path}");
             assert!(response.headers().get(header::LOCATION).is_none(), "{path}");
         }
-        let response = redirect_to_directory(&"/site?x=1".parse().unwrap());
+        let response = redirect_to_directory(&"/site?x=1".parse().unwrap(), "");
         assert_eq!(response.status(), StatusCode::TEMPORARY_REDIRECT);
         assert_eq!(response.headers()[header::LOCATION], "/site/?x=1");
         assert!(protocol_relative("//x"));
@@ -1907,7 +1934,7 @@ mod tests {
         std::fs::write(root.join("item"), b"public").unwrap();
         std::fs::write(root.join("item.br"), b"compressed").unwrap();
         std::fs::write(root.join("nested/item"), b"nested").unwrap();
-        let files = Arc::new(StaticDir::new(root.to_str().unwrap(), false, None).unwrap());
+        let files = Arc::new(StaticDir::new(root.to_str().unwrap(), false, None, "").unwrap());
 
         for name in ["item", "item.br"] {
             let path = root.join(name);

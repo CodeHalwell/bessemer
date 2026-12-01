@@ -471,6 +471,35 @@ class ProcessExecutorTests(PoolContract, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.pool.free), capacity)
         self.assertEqual(self.pool.pending, set())
 
+    async def test_submit_leaves_the_first_broken_pool_callback_free_to_release(self):
+        from concurrent.futures.process import BrokenProcessPool
+
+        pool = FakeStartPool(max_workers=1, max_pending=1)
+        pool.broken = "later"
+        old, _ = pool.reserve(add, (), {})
+        released = threading.Event()
+
+        def fail_first_job():
+            old.set_exception(BrokenProcessPool("failed during concurrent submit"))
+            released.set()
+
+        def submit_while_failing(*args):
+            thread = threading.Thread(target=fail_first_job, daemon=True)
+            thread.start()
+            self.assertTrue(released.wait(2), "completion blocked by a submitting job")
+            raise BrokenProcessPool("broken")
+
+        try:
+            with (
+                patch.object(pool.pool, "submit", side_effect=submit_while_failing),
+                self.assertRaises(BrokenProcessPool),
+            ):
+                pool.reserve(add, (), {})
+            self.assertEqual(len(pool.free), 2)
+            self.assertFalse(pool.pending)
+        finally:
+            await pool.shutdown()
+
     def test_a_job_submitted_while_a_broken_pool_fails_its_jobs_is_not_stuck(self):
         # concurrent.futures fails a broken pool's jobs one after another
         # while it holds the pool's shutdown lock, and each failure calls

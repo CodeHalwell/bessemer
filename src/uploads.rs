@@ -333,7 +333,7 @@ impl SpoolWriter {
         self.flush_using(held, move |file, data| {
             let mut target = match file {
                 Some(target) => target,
-                None => create(directory.as_ref().unwrap())?,
+                None => crate::platform::spool_file(directory.as_ref().unwrap(), "upload")?,
             };
             target.write_all(data)?;
             Ok(target)
@@ -528,22 +528,6 @@ async fn next_frame(
     .await
 }
 
-static SEQUENCE: AtomicU64 = AtomicU64::new(0);
-
-fn create(directory: &std::path::Path) -> std::io::Result<File> {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_nanos());
-    let path = directory.join(format!(
-        ".bessemer-upload-{}-{}-{nanos}",
-        std::process::id(),
-        SEQUENCE.fetch_add(1, Ordering::Relaxed)
-    ));
-    // Gone at once (or on close, on Windows): the data lives only as long as
-    // open handles.
-    crate::platform::anonymous_file(&path)
-}
-
 struct Receiver {
     stream: forms::MultipartStream,
     events: Vec<Event>,
@@ -703,6 +687,8 @@ pub(crate) async fn materialize(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    static SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
     fn settings(max_upload_size: u64, disk: usize) -> Settings {
         Settings {
@@ -1274,7 +1260,7 @@ gc.callbacks.append(hook)
                 .flush_using(&mut held, move |_, data| {
                     started.send(()).unwrap();
                     blocked.recv().unwrap();
-                    let mut file = create(&settings.directory)?;
+                    let mut file = crate::platform::spool_file(&settings.directory, "upload")?;
                     file.write_all(data)?;
                     Ok(file)
                 })

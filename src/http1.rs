@@ -1758,31 +1758,19 @@ async fn write_parts(
     } else {
         if encoding == Encoding::Chunked {
             // A body of unknown length (a stream): send the head together
-            // with whatever frames, and the end, are ready already (a stream
-            // puts its first chunk in its channel when it starts). Nothing
-            // waits for a frame that is not ready.
-            match ready_frames(&mut body, out, &encoding, &mut remaining)? {
-                Ready::Pending => {}
-                Ready::Ended => {
-                    stream.write_all(out).await?;
-                    return Ok(if keep_alive {
-                        Next::KeepAlive
-                    } else {
-                        Next::Close
-                    });
-                }
-                Ready::Failed => {
-                    // As below: the head and what came before, then abort.
-                    // An error, so work that follows the response is told
-                    // that it was not delivered.
-                    stream.write_all(out).await?;
-                    return Err(invalid("response body failed"));
-                }
+            // with whatever frames, and the end, are already ready. Flush
+            // the head immediately when the producer is still waiting.
+            if write_ready_frames(stream, &mut body, out, &encoding, &mut remaining, None).await? {
+                return Ok(if keep_alive {
+                    Next::KeepAlive
+                } else {
+                    Next::Close
+                });
             }
+        } else {
+            stream.write_all(out).await?;
+            out.clear();
         }
-        // Streaming or large body: send the head now and each frame as it arrives.
-        stream.write_all(out).await?;
-        out.clear();
         while let Some(frame) = body.frame().await {
             let frame = match frame {
                 Ok(frame) => frame,
@@ -1804,26 +1792,24 @@ async fn write_parts(
                     stream.write_all(&data).await?;
                     continue;
                 }
-                append_body(out, &data, &encoding, &mut remaining)?;
                 // Frames, and the end, that are already there go out in the
                 // same write.
-                match ready_frames(&mut body, out, &encoding, &mut remaining)? {
-                    Ready::Pending => {}
-                    Ready::Ended => {
-                        stream.write_all(out).await?;
-                        return Ok(if keep_alive {
-                            Next::KeepAlive
-                        } else {
-                            Next::Close
-                        });
-                    }
-                    Ready::Failed => {
-                        stream.write_all(out).await?;
-                        return Err(invalid("response body failed"));
-                    }
+                if write_ready_frames(
+                    stream,
+                    &mut body,
+                    out,
+                    &encoding,
+                    &mut remaining,
+                    Some(data),
+                )
+                .await?
+                {
+                    return Ok(if keep_alive {
+                        Next::KeepAlive
+                    } else {
+                        Next::Close
+                    });
                 }
-                stream.write_all(out).await?;
-                out.clear();
             }
         }
         finish_body(out, &encoding, remaining)?;
@@ -1838,39 +1824,63 @@ async fn write_parts(
     })
 }
 
-/// What `ready_frames` found once the frames that were ready were taken.
-enum Ready {
-    /// More frames will come later.
-    Pending,
-    /// The body ended; its end is framed too.
-    Ended,
-    /// The body failed.
-    Failed,
-}
-
-/// Append every frame `body` has ready, without waiting, to `out`.
-fn ready_frames(
+/// Write a batch of ready frames, retaining their byte permits until the
+/// transport accepts the framed data. Returns true when the body has ended.
+async fn write_ready_frames(
+    stream: &mut SendDeadline<impl AsyncRead + AsyncWrite + Unpin>,
     body: &mut Body,
     out: &mut Vec<u8>,
     encoding: &Encoding,
     remaining: &mut Option<u64>,
-) -> io::Result<Ready> {
-    let mut context = Context::from_waker(std::task::Waker::noop());
-    loop {
-        match Pin::new(&mut *body).poll_frame(&mut context) {
-            Poll::Ready(Some(Ok(frame))) => {
-                if let Ok(data) = frame.into_data() {
-                    append_body(out, &data, encoding, remaining)?;
+    mut next: Option<Bytes>,
+) -> io::Result<bool> {
+    let mut first = None;
+    let mut more = Vec::new();
+    let ended = loop {
+        let data = match next.take() {
+            Some(data) => data,
+            None => match Pin::new(&mut *body)
+                .poll_frame(&mut Context::from_waker(std::task::Waker::noop()))
+            {
+                Poll::Ready(Some(Ok(frame))) => match frame.into_data() {
+                    Ok(data) if !data.is_empty() => data,
+                    _ => continue,
+                },
+                Poll::Ready(None) => {
+                    finish_body(out, encoding, *remaining)?;
+                    break Ok(true);
                 }
-            }
-            Poll::Ready(None) => {
-                finish_body(out, encoding, *remaining)?;
-                return Ok(Ready::Ended);
-            }
-            Poll::Ready(Some(Err(_))) => return Ok(Ready::Failed),
-            Poll::Pending => return Ok(Ready::Pending),
+                // Send successful frames before aborting the response.
+                Poll::Ready(Some(Err(_))) => break Err(invalid("response body failed")),
+                Poll::Pending => break Ok(false),
+            },
+        };
+        if data.len() > INLINE_BODY.saturating_sub(out.len()) {
+            // Include any gathered frames and this frame's own bytes in one
+            // vectored write without growing the connection buffer by its size.
+            let suffix: &[u8] = if *encoding == Encoding::Chunked {
+                write_hex(out, data.len());
+                out.extend_from_slice(b"\r\n");
+                b"\r\n"
+            } else {
+                &[]
+            };
+            let mut batch = Buf::chain(&out[..], &data[..]).chain(suffix);
+            stream.write_all_buf(&mut batch).await?;
+            out.clear();
+            return Ok(false);
         }
-    }
+        append_body(out, &data, encoding, remaining)?;
+        if first.is_none() {
+            first = Some(data);
+        } else {
+            more.push(data);
+        }
+    };
+    stream.write_all(out).await?;
+    out.clear();
+    drop((first, more));
+    ended
 }
 
 fn append_body(
@@ -3927,6 +3937,107 @@ mod tests {
             sink.extend_from_slice(&chunk[..read]);
         }
         assert_eq!(writer.await.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn coalesced_stream_frames_hold_byte_permits_until_written() {
+        for ready_with_head in [true, false] {
+            let budget = crate::budget::ByteBudget::new(1024);
+            let (sender, receiver) = mpsc::channel(2);
+            let body = Body::new(StreamedBody {
+                receiver,
+                demand: mpsc::channel(1).0,
+                size: None,
+                done: false,
+            });
+            let (mut client, server) = tokio::io::duplex(256);
+            let mut writer = Box::pin(async move {
+                write_response(
+                    &mut timed(server),
+                    Response::new(body),
+                    &DirectHeaders::default(),
+                    &Method::GET,
+                    Version::HTTP_11,
+                    true,
+                    &mut Vec::new(),
+                )
+                .await
+            });
+            if !ready_with_head {
+                // The whole head fits. The writer is waiting for its first frame.
+                assert!(
+                    std::future::poll_fn(|cx| Poll::Ready(writer.as_mut().poll(cx)))
+                        .await
+                        .is_pending()
+                );
+            }
+            for byte in *b"ab" {
+                sender
+                    .try_send(Ok(budget.own(vec![byte; 512]).unwrap()))
+                    .unwrap();
+            }
+            // Both frames have moved from the body into the blocked write.
+            assert!(
+                std::future::poll_fn(|cx| Poll::Ready(writer.as_mut().poll(cx)))
+                    .await
+                    .is_pending()
+            );
+            assert_eq!(sender.capacity(), 2);
+            assert_eq!(budget.available(), 0);
+            drop(sender);
+            let mut received = Vec::new();
+            let (written, read) = tokio::join!(writer, client.read_to_end(&mut received));
+            written.unwrap();
+            read.unwrap();
+            assert!(received.ends_with(b"\r\n0\r\n\r\n"));
+            assert_eq!(budget.available(), 1024);
+        }
+    }
+
+    #[tokio::test]
+    async fn large_stream_frames_do_not_grow_the_http1_output_buffer() {
+        for version in [Version::HTTP_10, Version::HTTP_11] {
+            let (sender, receiver) = mpsc::channel(2);
+            let large = Bytes::from(vec![b'x'; 4 * INLINE_BODY]);
+            sender.try_send(Ok(Bytes::from_static(b"start"))).unwrap();
+            sender.try_send(Ok(large.clone())).unwrap();
+            drop(sender);
+            let body = Body::new(StreamedBody {
+                receiver,
+                demand: mpsc::channel(1).0,
+                size: None,
+                done: false,
+            });
+            let (mut client, server) = tokio::io::duplex(large.len() + 1024);
+            let mut out = Vec::new();
+            write_response(
+                &mut timed(server),
+                Response::new(body),
+                &DirectHeaders::default(),
+                &Method::GET,
+                version,
+                true,
+                &mut out,
+            )
+            .await
+            .unwrap();
+            assert!(out.capacity() < INLINE_BODY);
+            let mut received = Vec::new();
+            client.read_to_end(&mut received).await.unwrap();
+            let head_end = received.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
+            let mut expected = Vec::new();
+            if version == Version::HTTP_11 {
+                expected
+                    .extend_from_slice(format!("5\r\nstart\r\n{:x}\r\n", large.len()).as_bytes());
+            } else {
+                expected.extend_from_slice(b"start");
+            }
+            expected.extend_from_slice(&large);
+            if version == Version::HTTP_11 {
+                expected.extend_from_slice(b"\r\n0\r\n\r\n");
+            }
+            assert_eq!(&received[head_end..], expected);
+        }
     }
 
     #[tokio::test]

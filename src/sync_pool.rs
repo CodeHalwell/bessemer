@@ -172,6 +172,7 @@ struct Shared {
     worker_ids: Mutex<Vec<std::thread::ThreadId>>,
     threads: Mutex<Vec<JoinHandle<()>>>,
     observer_thread: Mutex<Option<JoinHandle<()>>>,
+    joining: Mutex<()>,
 }
 #[pyclass(frozen, module = "bessemer._native")]
 pub(crate) struct SyncPool {
@@ -280,6 +281,7 @@ impl SyncPool {
     }
 
     fn join_threads(&self) {
+        let _joining = self.shared.joining.lock().unwrap();
         let observer = self.shared.observer_thread.lock().unwrap().take();
         if let Some(observer) = observer {
             let _ = observer.join();

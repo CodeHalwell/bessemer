@@ -2,7 +2,7 @@ name: Release
 
 # Releases when the package version on main changes. A push to main whose
 # version has no v-tag yet builds and tests every artifact, publishes to PyPI,
-# then creates the tag and the GitHub release on that exact commit. A push to
+# after reserving the tag on that exact commit, then creates the GitHub release. A push to
 # main whose version is already tagged stops after the version check. Pushing
 # a version tag by hand still releases that tag, as before.
 #
@@ -24,6 +24,7 @@ on:
       - "Cargo.toml"
       - "Cargo.lock"
       - "scripts/release_version.py"
+      - "scripts/release_tag.sh"
 
 permissions:
   contents: read
@@ -252,9 +253,20 @@ jobs:
       name: pypi
       url: https://pypi.org/project/bessemer/${{ needs.metadata.outputs.version }}/
     permissions:
+      contents: write
       id-token: write
       attestations: write
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Bind the version tag to the tested commit
+        env:
+          TAG: ${{ needs.metadata.outputs.tag }}
+        run: |
+          if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
+            bash scripts/release_tag.sh verify "$TAG"
+          else
+            bash scripts/release_tag.sh reserve "$TAG"
+          fi
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: dist-*
@@ -277,8 +289,6 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.13"
@@ -294,9 +304,6 @@ jobs:
         env:
           TAG: ${{ needs.metadata.outputs.tag }}
       - name: Publish release
-        # On a main push the tag does not exist yet: the release creates it
-        # on the tested commit. The tag is made with GITHUB_TOKEN, so it does
-        # not start this workflow a second time.
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -305,10 +312,6 @@ jobs:
         run: |
           flags=()
           if [[ "$PRERELEASE" == "true" ]]; then flags+=(--prerelease); fi
-          if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
-            flags+=(--verify-tag)
-          else
-            flags+=(--target "$GITHUB_SHA")
-          fi
-          gh release create "$TAG" dist/* \
+          bash scripts/release_tag.sh verify "$TAG"
+          gh release create "$TAG" --verify-tag dist/* \
             --title "Bessemer $TAG" --notes-file release-notes.md "${flags[@]}"

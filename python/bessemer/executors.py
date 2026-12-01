@@ -103,6 +103,7 @@ class BoundedExecutor:
         self.worker_processes = 1
         self.pool = None
         self.pending = set()
+        self.submitting = 0
         self.rebuilding = False
         self.discarded = []
         self.workers = 0
@@ -120,7 +121,7 @@ class BoundedExecutor:
         if type(worker_processes) is not int or worker_processes < 1:
             raise ValueError("worker_processes must be a positive integer")
         with self.lock:
-            if self.pending:
+            if self.pending or self.submitting:
                 raise RuntimeError("CPU executor is still running work")
             if self.pool is not None and not self.closed:
                 return
@@ -138,7 +139,6 @@ class BoundedExecutor:
             # keeps the size of the one it replaces even if the CPU budget
             # has changed since.
             workers = self.workers
-            self.rebuilding = False
         else:
             workers = self.max_workers or min(
                 self.worker_limit, max(1, cpu_budget() // self.worker_processes)
@@ -146,6 +146,7 @@ class BoundedExecutor:
             self.workers = workers
             self.free = deque(range(workers + self.max_pending))
         self.pool = self.create_pool(workers)
+        self.rebuilding = False
         self.built_at = self.clock()
         self.completed = False
 
@@ -207,40 +208,47 @@ class BoundedExecutor:
                 )
                 self.retry_at = now + self.backoff
 
+    def submission_target(self):
+        if self.closed:
+            raise RuntimeError("CPU executor is shut down")
+        if self.pool is None:
+            if error := self.backing_off():
+                raise error
+            self.start()
+        return self.pool, self.cancellations
+
     def reserve(self, function, args, kwargs):
         with self.lock:
-            if self.closed:
-                raise RuntimeError("CPU executor is shut down")
-            if self.pool is None:
-                if error := self.backing_off():
-                    raise error
-                self.start()
+            pool, cancellations = self.submission_target()
             if not self.free:
                 raise HTTPException(
                     503, "CPU capacity is full", headers={"Retry-After": "1"}
                 )
             slot = self.free.popleft()
+            self.submitting += 1
+        try:
             try:
-                try:
-                    pool = self.pool
-                    work = self.schedule(slot, function, args, kwargs)
-                except self.broken_errors:
-                    # The pool broke before any job noticed: replace it once,
-                    # unless it broke too soon to be replaced yet.
+                work = self.schedule(pool, cancellations, slot, function, args, kwargs)
+            except self.broken_errors:
+                with self.lock:
                     self.discard(pool)
-                    if self.backing_off():
-                        raise
-                    self.start()
-                    pool = self.pool
-                    work = self.schedule(slot, function, args, kwargs)
-            except BaseException:
+                    pool, cancellations = self.submission_target()
+                work = self.schedule(pool, cancellations, slot, function, args, kwargs)
+        except BaseException as error:
+            with self.lock:
+                if isinstance(error, self.broken_errors):
+                    self.discard(pool)
                 self.free.append(slot)
-                raise
+                self.submitting -= 1
+            self.close_discarded()
+            raise
+        with self.lock:
+            self.submitting -= 1
             work.pool = pool
             self.pending.add(work)
+        work.add_done_callback(lambda completed: self.release(slot, completed))
         if self.discarded:
             self.close_discarded()
-        work.add_done_callback(lambda completed: self.release(slot, completed))
         return work, slot
 
     def release(self, slot, work):
@@ -260,7 +268,7 @@ class BoundedExecutor:
 
     def cancel(self, slot, work):
         with self.lock:
-            if work in self.pending and not work.done():
+            if work.pool is self.pool and work in self.pending and not work.done():
                 self.mark_cancelled(slot)
 
     async def submit(self, function, /, *args, **kwargs):
@@ -298,11 +306,11 @@ class ThreadPoolExecutor(BoundedExecutor):
             max_workers=workers, thread_name_prefix="bessemer-cpu"
         )
 
-    def schedule(self, slot, function, args, kwargs):
-        cancelled = self.cancellations[slot]
+    def schedule(self, pool, cancellations, slot, function, args, kwargs):
+        cancelled = cancellations[slot]
         cancelled.clear()
         context = contextvars.copy_context()
-        return self.pool.submit(thread_call, cancelled, context, function, args, kwargs)
+        return pool.submit(thread_call, cancelled, context, function, args, kwargs)
 
     def mark_cancelled(self, slot):
         self.cancellations[slot].set()
@@ -330,10 +338,10 @@ class ProcessPoolExecutor(BoundedExecutor):
             initargs=(self.cancellations,),
         )
 
-    def schedule(self, slot, function, args, kwargs):
-        self.cancellations[slot] = 0
+    def schedule(self, pool, cancellations, slot, function, args, kwargs):
+        cancellations[slot] = 0
         return contextvars.Context().run(
-            self.pool.submit, process_call, slot, function, args, kwargs
+            pool.submit, process_call, slot, function, args, kwargs
         )
 
     def mark_cancelled(self, slot):

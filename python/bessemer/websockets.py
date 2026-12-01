@@ -233,15 +233,6 @@ class WebSocket:
     # Each receive awaits the arrival future itself, so a waiting receive is
     # one coroutine frame for the loop to resume, not two.
 
-    async def _receive(self) -> tuple[int, Any]:
-        while (message := self._take()) is None:
-            waiter = self._waiter()
-            try:
-                await waiter
-            finally:
-                self._forget(waiter)
-        return message
-
     async def receive(self) -> str | bytes:
         """Return the next message as ``str`` (text) or ``bytes`` (binary)."""
         while (message := self._take()) is None:
@@ -279,8 +270,11 @@ class WebSocket:
     async def receive_json(self, mode: str = "text") -> Any:
         if mode not in {"text", "binary"}:
             raise ValueError("mode must be 'text' or 'binary'")
-        kind, payload = await self._receive()
-        data = payload.encode("utf-8") if kind == _TEXT else payload
+        data = (
+            (await self.receive_text()).encode("utf-8")
+            if mode == "text"
+            else await self.receive_bytes()
+        )
         if _native_parse_json is not None:
             return _native_parse_json(data)
         return json.loads(data)

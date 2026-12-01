@@ -43,7 +43,8 @@ It ships the current commit (`git archive HEAD`, so commit first), runs
 Bessemer wheel, FastAPI and uvicorn at the versions used in the same-host run,
 the Axum release binary, and `oha`), starts the agent with a fresh random
 token, runs the comparison from the client, and copies `raw.json` and
-`summary.md` back.
+`summary.md` back. Each host gets its own temporary checkout and build directory.
+The runner removes those directories when the run ends.
 
 ### Google Cloud
 
@@ -63,6 +64,11 @@ ssh`, and deletes them:
 
 `gcp.sh up`, `run` and `down` do the steps separately, for example to rerun
 without rebuilding the VMs. `all` deletes the VMs even if the run fails.
+
+Automatic cleanup removes resources created by the current run. A separate
+`down` verifies the ownership labels on the VMs and the creator ID on their
+placement policy. A reused policy stays in place. Older VMs without ownership
+labels require manual identification and cleanup.
 
 ### Why not GitHub Actions
 

@@ -34,9 +34,11 @@ case "$role" in
     python3 -m venv "$BENCH_HOME/venv"
     "$BENCH_HOME/venv/bin/pip" install -q --disable-pip-version-check \
       maturin==1.9.6 fastapi==0.121.3 'uvicorn[standard]==0.38.0' pydantic==2.14.2
+    wheels=$(mktemp -d "$BENCH_HOME/wheels.XXXXXXXXXX")
+    trap 'rm -rf -- "$wheels"' EXIT
     "$BENCH_HOME/venv/bin/maturin" build --release --locked --features extension-module \
-      --interpreter "$BENCH_HOME/venv/bin/python" --out "$BENCH_HOME/wheels"
-    "$BENCH_HOME/venv/bin/pip" install -q --force-reinstall --no-deps "$BENCH_HOME"/wheels/bessemer-*.whl
+      --interpreter "$BENCH_HOME/venv/bin/python" --out "$wheels"
+    "$BENCH_HOME/venv/bin/pip" install -q --force-reinstall --no-deps "$wheels"/bessemer-*.whl
     (cd benchmarks/compare/axum_app && cargo build --release --locked -q)
     ;;
   client)
