@@ -39,6 +39,15 @@ Python application routes remain Tier 2. Native health, static documentation and
 native control rejections do not execute a Python handler. The specified Tier 1
 batching/native coroutine path and its performance targets are not qualified.
 
+## 1 December 2026 published RC13 on GCP
+
+The published RC13 and RC12 wheels ran alongside FastAPI on standard and
+free-threaded CPython 3.14.7. All 396 scored samples qualified. RC13's
+throughput was within 3% of RC12 in 43 of 44 configurations. The separate
+256-connection check qualified all 16 samples on a second VM pair of the
+same types. Every worker census accounted for all 256 connections.
+[Report, matrix and verification receipts](../benchmarks/results/2026-12-01/gcp-rc13-published/report.md)
+
 ## 1 December 2026 RC12 code review fixes
 
 Bessemer 1.0.0rc13 includes the 31 fixes from the 1 December review of

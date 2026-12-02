@@ -7,9 +7,9 @@ handlers with decorators, type hints, and ordinary Python functions.
 Bessemer runs the HTTP server and worker supervisor, with native routing,
 input parsing, and JSON encoding on supported request paths.
 
-**Up to 13.15× FastAPI throughput** on one pinned Linux worker in the
-published RC12 benchmark. That result came from a typed path/query route,
-the kind of endpoint you can write in a few lines. [GCP benchmark report](https://github.com/CodeHalwell/bessemer/blob/main/benchmarks/results/2026-11-30/gcp-rc12-published/report.md)
+On a typed path/query route with one pinned Linux worker, **Bessemer RC13
+served 13.96× as many requests per second as FastAPI** on standard Python
+and **13.53×** on free-threaded Python. [GCP benchmark report](https://github.com/CodeHalwell/bessemer/blob/main/benchmarks/results/2026-12-01/gcp-rc13-published/report.md)
 
 ## Quick start
 
@@ -53,29 +53,46 @@ runtime serves `/healthz` directly in Rust. [Application API](https://github.com
 
 ## Performance
 
-On the same GCP server with four pinned workers, median round p99 for
-small JSON was **0.380 ms** on Bessemer and **2.799 ms** on FastAPI.
+The published RC13 and RC12 Linux x86-64 wheels ran alongside FastAPI 0.165.0
+with Uvicorn, uvloop and httptools. All three used the same GCP C3 server and a
+separate load generator. Across 11 workloads on standard and free-threaded
+CPython 3.14.7, all 396 scored samples qualified, serving 74,438,034 timed
+HTTP 200 responses with zero HTTP or transport failures.
 
-| Four-worker workload | Bessemer RC12 replies/s | FastAPI replies/s | RC12 / FastAPI |
-| --- | ---: | ---: | ---: |
-| Small JSON | 302,827 | 41,588 | 7.28× |
-| Typed path and query | 295,925 | 32,591 | 9.08× |
-| 20-item typed JSON echo | 143,146 | 24,849 | 5.76× |
-| 1,000-item typed JSON echo | 6,713 | 1,784 | 3.75× |
-| 256-model response | 80,596 | 13,295 | 6.06× |
+The tables show median successful replies per second with four pinned workers.
+Each comparison is the median of three within-round throughput ratios.
 
-These are medians from the published RC12 Linux x86-64 wheel and FastAPI
-0.165.0 with Uvicorn, uvloop, and httptools. The comparison used standard
-CPython 3.14.7, HTTP/1.1 keep-alive, a GCP C3 server, and a separate load
-generator. The last column uses paired rounds. The four-worker CPU
-checksums ran at 1.04–1.12× FastAPI across both Python builds, and 256 KiB
-downloads were near parity. [Full matrix and sample data](https://github.com/CodeHalwell/bessemer/blob/main/benchmarks/results/2026-11-30/gcp-rc12-published/matrix.md) ·
-[Reproduce the benchmark](https://github.com/CodeHalwell/bessemer/blob/main/benchmarks/results/2026-11-30/gcp-rc12-published/reproduction.md)
+### Standard CPython 3.14.7
 
-The same study tested the published RC11 wheel and free-threaded Python
-3.14t. Paired p99 for the 1,000-item echo was 18.1% lower on standard
-Python and 15.2% lower on free-threaded Python in RC12 versus RC11.
-[RC12 release comparison](https://github.com/CodeHalwell/bessemer/blob/main/benchmarks/results/2026-11-30/gcp-rc12-published/report.md)
+| Workload | RC13 replies/s | FastAPI replies/s | RC13 / FastAPI | RC13 vs RC12 |
+| --- | ---: | ---: | ---: | ---: |
+| Small JSON | 274,120 | 43,127 | 6.36× | −2.2% |
+| Typed path and query | 275,923 | 33,770 | 8.22× | +0.4% |
+| 20-item typed JSON echo | 151,739 | 25,716 | 5.90× | −0.4% |
+| 1,000-item typed JSON echo | 6,748 | 1,958 | 3.45× | −1.3% |
+| 256-model response | 86,408 | 13,709 | 6.33× | +2.1% |
+
+### Free-threaded CPython 3.14.7t
+
+| Workload | RC13 replies/s | FastAPI replies/s | RC13 / FastAPI | RC13 vs RC12 |
+| --- | ---: | ---: | ---: | ---: |
+| Small JSON | 264,902 | 42,022 | 6.30× | −2.2% |
+| Typed path and query | 266,187 | 32,437 | 8.22× | +5.2% |
+| 20-item typed JSON echo | 142,713 | 23,267 | 6.13× | +0.8% |
+| 1,000-item typed JSON echo | 6,083 | 1,784 | 3.41× | +0.3% |
+| 256-model response | 72,467 | 9,665 | 7.47× | −0.5% |
+
+Across both builds and worker counts, RC13 throughput was within 3% of RC12
+in 43 of 44 configurations. Four-worker free-threaded path/query gained 5.2%
+in throughput and its p99 latency fell 9.8%. Small JSON slowed by 2.2% on
+both builds with four workers, and p99 rose 11.4% on standard Python and
+4.4% on free-threaded Python.
+
+For the four-worker CPU checksums, RC13 delivered 1.03–1.10× FastAPI
+throughput. The 256 KiB download reached 1.02× on both builds.
+[Full report and chart](https://github.com/CodeHalwell/bessemer/blob/main/benchmarks/results/2026-12-01/gcp-rc13-published/report.md) ·
+[Throughput, latency and sample data](https://github.com/CodeHalwell/bessemer/blob/main/benchmarks/results/2026-12-01/gcp-rc13-published/matrix.md) ·
+[Reproduce the benchmark](https://github.com/CodeHalwell/bessemer/blob/main/benchmarks/results/2026-12-01/gcp-rc13-published/reproduction.md)
 
 ## Coming from FastAPI
 
