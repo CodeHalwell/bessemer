@@ -144,7 +144,17 @@ class WindowsSupervisorTests(unittest.TestCase):
         self.log.seek(0)
         return self.log.read()
 
-    def worker_pids(self, count: int) -> set[int]:
+    def started_worker_pids(self, count: int) -> set[int]:
+        def started():
+            pids = {
+                int(path.name.removeprefix("started_"))
+                for path in self.root.glob("started_*")
+            }
+            return pids if len(pids) == count and all(map(_alive, pids)) else None
+
+        return self.wait(started)
+
+    def serving_worker_pids(self, count: int) -> set[int]:
         seen: set[int] = set()
 
         def enough():
@@ -159,13 +169,13 @@ class WindowsSupervisorTests(unittest.TestCase):
 
     def test_workers_share_the_listener(self):
         self.start(2)
-        pids = self.worker_pids(2)
+        pids = self.serving_worker_pids(2)
         self.assertEqual(len(pids), 2)
         self.assertNotIn(self.process.pid, pids)
 
     def test_ctrl_break_drains_workers_and_runs_lifespan_cleanup(self):
         self.start(2)
-        pids = self.worker_pids(2)
+        pids = self.started_worker_pids(2)
         os.kill(self.process.pid, signal.CTRL_BREAK_EVENT)
         self.assertEqual(self.process.wait(timeout=20), 0, self.output())
         for pid in pids:
@@ -182,7 +192,7 @@ class WindowsSupervisorTests(unittest.TestCase):
 
     def test_killed_supervisor_takes_its_workers_with_it(self):
         self.start(2)
-        pids = self.worker_pids(2)
+        pids = self.started_worker_pids(2)
         self.process.kill()
         self.process.wait(timeout=10)
         deadline = time.monotonic() + 10
