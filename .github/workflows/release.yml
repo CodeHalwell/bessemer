@@ -182,7 +182,7 @@ jobs:
           BESSEMER_REQUIRE_REDIS: "1"
           BESSEMER_REQUIRE_AG_UI: ${{ matrix.python != '3.12' && '1' || '0' }}
         run: |
-          python -m pip install --disable-pip-version-check ruff==0.17.3 'pydantic${{ matrix.pydantic }}' \
+          python -m pip install --disable-pip-version-check ruff==0.17.6 'pydantic${{ matrix.pydantic }}' \
             opentelemetry-api==1.45.2 starlette==1.7.0 itsdangerous==2.2.0 ${{ matrix.ag_ui }}
           python -m pip install --force-reinstall --no-deps dist/*.whl
           python -c "import bessemer, sys; assert bessemer.__version__ == sys.argv[1], bessemer.__version__" \

@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "bessemer"
-version = "1.0.0rc13"
+version = "1.0.0rc14"
 description = "A Rust HTTP runtime with a Python application API"
 readme = "README.md"
 license = "MIT OR Apache-2.0"
@@ -33,7 +33,7 @@ pydantic = ["pydantic>=2.10.6,<3"]
 ag-ui = ["ag-ui-protocol>=1,<2"]
 otel = ["opentelemetry-api>=1.27,<2"]
 # The tests exercise the OpenTelemetry context hand-off with the real API.
-dev = ["maturin==1.16.0", "ruff==0.17.3", "opentelemetry-api==1.45.2"]
+dev = ["maturin==1.16.0", "ruff==0.17.6", "opentelemetry-api==1.45.2"]
 
 [tool.maturin]
 python-source = "python"

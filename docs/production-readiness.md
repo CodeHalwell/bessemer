@@ -39,6 +39,40 @@ Python application routes remain Tier 2. Native health, static documentation and
 native control rejections do not execute a Python handler. The specified Tier 1
 batching/native coroutine path and its performance targets are not qualified.
 
+## 8 December 2026 RC14 dependency update
+
+Bessemer 1.0.0rc14 is RC13 plus the Dependabot updates from pull requests
+154, 155 and 156, a serde_json security update and a Windows test fix.
+The release pull request's `cargo audit` reported RUSTSEC-2026-0649, -0650
+and -0659 against serde_json 1.0.154, published on 6 December. The lockfile
+now has serde_json 1.0.157 and moves pin-project-lite off the yanked
+0.2.17 to 0.2.19. Hyper moves to 1.13.0; its release
+notes list HTTP/1 and HTTP/2 framing and shutdown bug fixes and one additive
+API. The other seven Rust crates are patch releases. Ruff 0.17.6 and
+`astral-sh/setup-uv` 10.4.0 change development and CI tooling only.
+Dependabot moved the Ruff pin in `pyproject.toml` but not the separate pins
+in the check and release workflows, so its CI still linted with 0.17.3.
+Ruff 0.17.6 reports SIM102 in `response_spec`. The nested `if` is merged
+into its `elif`, which is the final branch before `return None`, so
+behaviour is unchanged. Both workflows now pin 0.17.6. There are no other
+source changes, and the public API and configuration are unchanged.
+
+Each Dependabot pull request passed its full CI matrix before merging into
+the release branch, including the sanitizer, Miri, h2spec, cross-platform
+performance and release dry-run jobs for the Cargo update. RC13's GCP
+benchmark results have not been repeated for RC14.
+
+**Local validation.** The rc14 wheel was built with maturin 1.16.0 for
+CPython 3.13.18 and installed into a clean virtual environment with the CI
+optional runtimes (Pydantic, OpenTelemetry API 1.45.2, Starlette 1.7.0,
+itsdangerous 2.2.0, AG-UI). It reported `1.0.0rc14`.
+`BESSEMER_REQUIRE_NATIVE=1 ./scripts/check.sh` then passed on Linux kernel
+`6.18.44`, including after the serde_json update. The Rust suites passed 447 tests with 2 ignored. The Python suite
+ran 1,315 tests with 16 skipped, and the second Python suite ran 90 tests with
+1 skipped. Ruff 0.17.6 lint and format checks passed. The release dry run,
+macOS and Windows wheels, free-threaded Python and performance measurements
+are left to the pull request's CI.
+
 ## 1 December 2026 published RC13 on GCP
 
 The published RC13 and RC12 wheels ran alongside FastAPI on standard and
