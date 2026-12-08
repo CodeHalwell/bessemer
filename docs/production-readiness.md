@@ -42,7 +42,11 @@ batching/native coroutine path and its performance targets are not qualified.
 ## 8 December 2026 RC14 dependency update
 
 Bessemer 1.0.0rc14 is RC13 plus the Dependabot updates from pull requests
-154, 155 and 156 and a Windows test fix. Hyper moves to 1.13.0; its release
+154, 155 and 156, a serde_json security update and a Windows test fix.
+The release pull request's `cargo audit` reported RUSTSEC-2026-0649, -0650
+and -0659 against serde_json 1.0.154, published on 6 December. The lockfile
+now has serde_json 1.0.157 and moves pin-project-lite off the yanked
+0.2.17 to 0.2.19. Hyper moves to 1.13.0; its release
 notes list HTTP/1 and HTTP/2 framing and shutdown bug fixes and one additive
 API. The other seven Rust crates are patch releases. Ruff 0.17.6 and
 `astral-sh/setup-uv` 10.4.0 change development and CI tooling only.

@@ -11,6 +11,14 @@ package). Detailed test evidence for each candidate lives in
 
 ## [1.0.0rc14] - 2026-12-08
 
+### Security
+
+- Update serde_json to 1.0.157 for RUSTSEC-2026-0649 (deserializing a
+  `RawValue` from a map skipped JSON validation), RUSTSEC-2026-0650 (stack
+  overflow parsing a `Value` from untrusted input) and RUSTSEC-2026-0659.
+  Bessemer enables serde_json's `raw_value` feature. pin-project-lite moves
+  from the yanked 0.2.17 to 0.2.19.
+
 ### Changed
 
 - Update locked Rust dependencies: hyper 1.13.0, bytes 1.12.2,
