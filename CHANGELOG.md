@@ -17,8 +17,9 @@ package). Detailed test evidence for each candidate lives in
   brotli 9.1.3, flate2 1.1.11, form_urlencoded 1.2.3, io-uring 0.7.16,
   itoa 1.0.19 and mime 0.3.18. These are upstream bug-fix releases;
   Bessemer's public API and configuration are unchanged.
-- Pin Ruff 0.17.6 for development and `astral-sh/setup-uv` 10.4.0 in the
-  security workflow.
+- Pin Ruff 0.17.6 for development and in CI, and `astral-sh/setup-uv`
+  10.4.0 in the security workflow. One response-annotation branch is
+  restructured to satisfy Ruff's SIM102 check without changing behaviour.
 
 ### Fixed
 

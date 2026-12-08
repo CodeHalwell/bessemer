@@ -45,8 +45,13 @@ Bessemer 1.0.0rc14 is RC13 plus the Dependabot updates from pull requests
 154, 155 and 156 and a Windows test fix. Hyper moves to 1.13.0; its release
 notes list HTTP/1 and HTTP/2 framing and shutdown bug fixes and one additive
 API. The other seven Rust crates are patch releases. Ruff 0.17.6 and
-`astral-sh/setup-uv` 10.4.0 change development and CI tooling only. No
-Bessemer source, public API or configuration changed.
+`astral-sh/setup-uv` 10.4.0 change development and CI tooling only.
+Dependabot moved the Ruff pin in `pyproject.toml` but not the separate pins
+in the check and release workflows, so its CI still linted with 0.17.3.
+Ruff 0.17.6 reports SIM102 in `response_spec`. The nested `if` is merged
+into its `elif`, which is the final branch before `return None`, so
+behaviour is unchanged. Both workflows now pin 0.17.6. There are no other
+source changes, and the public API and configuration are unchanged.
 
 Each Dependabot pull request passed its full CI matrix before merging into
 the release branch, including the sanitizer, Miri, h2spec, cross-platform

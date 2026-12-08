@@ -154,13 +154,12 @@ def response_spec(model: Any, depth: int = 0) -> tuple | None:
         inner = response_spec(args[1], depth + 1)
         if inner is not None:
             return ("dict", inner)
-    elif origin is typing.Union or origin is types.UnionType:
-        if len(args) == 2:
-            values = [argument for argument in args if argument is not type(None)]
-            if len(values) == 1:
-                inner = response_spec(values[0], depth + 1)
-                if inner is not None:
-                    return ("nullable", inner)
+    elif (origin is typing.Union or origin is types.UnionType) and len(args) == 2:
+        values = [argument for argument in args if argument is not type(None)]
+        if len(values) == 1:
+            inner = response_spec(values[0], depth + 1)
+            if inner is not None:
+                return ("nullable", inner)
     return None
 
 
