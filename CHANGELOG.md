@@ -9,6 +9,22 @@ package). Detailed test evidence for each candidate lives in
 
 ## [Unreleased]
 
+## [1.0.0rc14] - 2026-12-08
+
+### Changed
+
+- Update locked Rust dependencies: hyper 1.13.0, bytes 1.12.2,
+  brotli 9.1.3, flate2 1.1.11, form_urlencoded 1.2.3, io-uring 0.7.16,
+  itoa 1.0.19 and mime 0.3.18. These are upstream bug-fix releases;
+  Bessemer's public API and configuration are unchanged.
+- Pin Ruff 0.17.6 for development and `astral-sh/setup-uv` 10.4.0 in the
+  security workflow.
+
+### Fixed
+
+- The Windows shutdown and supervisor-kill tests find their workers from
+  startup markers instead of waiting for each worker to serve a request.
+
 ## [1.0.0rc13] - 2026-12-01
 
 ### Fixed
