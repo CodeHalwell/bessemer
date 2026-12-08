@@ -67,7 +67,7 @@ CPython 3.13.18 and installed into a clean virtual environment with the CI
 optional runtimes (Pydantic, OpenTelemetry API 1.45.2, Starlette 1.7.0,
 itsdangerous 2.2.0, AG-UI). It reported `1.0.0rc14`.
 `BESSEMER_REQUIRE_NATIVE=1 ./scripts/check.sh` then passed on Linux kernel
-`6.18.44`. The Rust suites passed 447 tests with 2 ignored. The Python suite
+`6.18.44`, including after the serde_json update. The Rust suites passed 447 tests with 2 ignored. The Python suite
 ran 1,315 tests with 16 skipped, and the second Python suite ran 90 tests with
 1 skipped. Ruff 0.17.6 lint and format checks passed. The release dry run,
 macOS and Windows wheels, free-threaded Python and performance measurements
