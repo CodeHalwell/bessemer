@@ -55,9 +55,19 @@ source changes, and the public API and configuration are unchanged.
 
 Each Dependabot pull request passed its full CI matrix before merging into
 the release branch, including the sanitizer, Miri, h2spec, cross-platform
-performance and release dry-run jobs for the Cargo update. Local validation
-for this candidate is recorded below. RC13's GCP benchmark results have not
-been repeated for RC14.
+performance and release dry-run jobs for the Cargo update. RC13's GCP
+benchmark results have not been repeated for RC14.
+
+**Local validation.** The rc14 wheel was built with maturin 1.16.0 for
+CPython 3.13.18 and installed into a clean virtual environment with the CI
+optional runtimes (Pydantic, OpenTelemetry API 1.45.2, Starlette 1.7.0,
+itsdangerous 2.2.0, AG-UI). It reported `1.0.0rc14`.
+`BESSEMER_REQUIRE_NATIVE=1 ./scripts/check.sh` then passed on Linux kernel
+`6.18.44`. The Rust suites passed 447 tests with 2 ignored. The Python suite
+ran 1,315 tests with 16 skipped, and the second Python suite ran 90 tests with
+1 skipped. Ruff 0.17.6 lint and format checks passed. The release dry run,
+macOS and Windows wheels, free-threaded Python and performance measurements
+are left to the pull request's CI.
 
 ## 1 December 2026 published RC13 on GCP
 
