@@ -4,20 +4,24 @@ build-backend = "maturin"
 
 [project]
 name = "bessemer"
-version = "1.0.0rc14"
+version = "1.0.0"
 description = "A Rust HTTP runtime with a Python application API"
 readme = "README.md"
 license = "MIT OR Apache-2.0"
 license-files = ["LICENSE-MIT", "LICENSE-APACHE"]
 requires-python = ">=3.12"
 classifiers = [
-  "Development Status :: 4 - Beta",
+  "Development Status :: 5 - Production/Stable",
   "Operating System :: MacOS",
   "Operating System :: Microsoft :: Windows",
   "Operating System :: POSIX :: Linux",
   "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Programming Language :: Python :: 3.14",
   "Programming Language :: Python :: Free Threading :: 2 - Beta",
   "Programming Language :: Rust",
+  "Typing :: Typed",
 ]
 
 [project.urls]

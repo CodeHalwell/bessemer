@@ -9,6 +9,36 @@ package). Detailed test evidence for each candidate lives in
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-09
+
+The first stable release. The runtime source is the same as 1.0.0rc14;
+this release changes the version, package metadata, documentation and one
+test only.
+
+### Stability
+
+- The public API frozen at 1.0.0rc1 is now the 1.x contract: names in
+  `bessemer.__all__`, the public FastAPI/Starlette-style submodules, CLI
+  flags, `BESSEMER_*` settings and `[tool.bessemer]` keys. 1.x releases only
+  add to it.
+- Linux x86-64 is the qualified production platform (CPython 3.12, 3.13,
+  3.14 and free-threaded 3.14t). macOS and Windows wheels are built and
+  tested by the release workflow but have no qualification evidence.
+- The Rust event loop's and the io_uring backend's setting names are stable;
+  their behaviour is still experimental. io_uring remains opt-in.
+- Python application routes remain Tier 2. The specification's formal M0
+  performance gate, the Tier 1 batched execution path and the other gates
+  listed in [production readiness](docs/production-readiness.md#remaining-release-and-specification-gates)
+  stay open and are not claimed by this release.
+
+### Changed
+
+- The package classifier moves from `Development Status :: 4 - Beta` to
+  `5 - Production/Stable`. The free-threading classifier stays at `2 - Beta`.
+- The README, deployment guide and container default version refer to 1.0.0.
+  The published benchmark figures were measured on the RC14 wheels and are
+  labelled as such.
+
 ### Fixed
 
 - The native-health-during-GIL-hold test paces its probes instead of

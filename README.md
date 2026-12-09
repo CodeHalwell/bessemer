@@ -27,12 +27,12 @@ async def get_item(item_id: int, quantity: int = Query(1, ge=1, le=100)):
     return {"item_id": item_id, "quantity": quantity}
 ```
 
-Start the server from the same directory with `uvx`. This pins the
-RC14 release candidate and uses standard CPython 3.13.
+Start the server from the same directory with `uvx`. This pins
+Bessemer 1.0.0 and uses standard CPython 3.13.
 [Install uv](https://docs.astral.sh/uv/getting-started/installation/)
 
 ```sh
-uvx --python 3.13 --from 'bessemer==1.0.0rc14' bessemer run app:app \
+uvx --python 3.13 --from 'bessemer==1.0.0' bessemer run app:app \
   --host 127.0.0.1 --port 8000 --workers 1
 ```
 
@@ -52,6 +52,10 @@ schema. Open the bundled reference at `http://127.0.0.1:8000/docs`. The
 runtime serves `/healthz` directly in Rust. [Application API](https://github.com/CodeHalwell/bessemer/blob/main/docs/application-api.md)
 
 ## Performance
+
+Bessemer 1.0.0 is built from the same runtime source as the RC14 release
+candidate. These figures were measured on the published RC14 wheels and have
+not been repeated on the 1.0.0 wheels.
 
 We ran the published Bessemer RC14 and RC13 Linux x86-64 wheels alongside
 FastAPI 0.165.0 with Uvicorn, uvloop and httptools. All three used the same GCP
@@ -145,15 +149,16 @@ app to keep existing routes available while you port others.
 
 Linux x86-64 is the qualified production platform. Published wheels cover
 CPython 3.12–3.14 and 3.14t on Linux x86-64, and CPython 3.12–3.13 on
-macOS arm64 and x86-64 and Windows x86-64. Bessemer is a 1.0 release
-candidate with a frozen public API for 1.x. Source builds require Rust
-1.92 or newer. [PyPI release files](https://pypi.org/project/bessemer/1.0.0rc14/) ·
+macOS arm64 and x86-64 and Windows x86-64. Bessemer 1.0 freezes the public
+API for 1.x, and later 1.x releases only add to it. Source builds require Rust
+1.92 or newer. [PyPI release files](https://pypi.org/project/bessemer/1.0.0/) ·
 [Production readiness](https://github.com/CodeHalwell/bessemer/blob/main/docs/production-readiness.md)
 
 ## Documentation
 
 - [Application API and production example](https://github.com/CodeHalwell/bessemer/blob/main/docs/application-api.md)
 - [Container deployment and qualification](https://github.com/CodeHalwell/bessemer/blob/main/docs/deployment.md)
+- [RC14 against native Axum and FastAPI on GCP](https://github.com/CodeHalwell/bessemer/blob/main/benchmarks/results/2026-12-09/gcp-rc14-axum/report.md)
 - [Previous RC13 benchmark report](https://github.com/CodeHalwell/bessemer/blob/main/benchmarks/results/2026-12-01/gcp-rc13-published/report.md)
 - [Earlier GCP benchmark with native Axum](https://github.com/CodeHalwell/bessemer/blob/main/benchmarks/results/2026-11-24/gcp-main-678e318/report.md)
 - [Workload cost and capacity analysis](https://github.com/CodeHalwell/bessemer/blob/main/docs/performance-cost.md)
