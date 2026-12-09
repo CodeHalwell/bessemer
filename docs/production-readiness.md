@@ -59,8 +59,10 @@ source changes, and the public API and configuration are unchanged.
 
 Each Dependabot pull request passed its full CI matrix before merging into
 the release branch, including the sanitizer, Miri, h2spec, cross-platform
-performance and release dry-run jobs for the Cargo update. RC13's GCP
-benchmark results have not been repeated for RC14.
+performance and release dry-run jobs for the Cargo update. On 9 December, the
+published RC14 and RC13 wheels ran alongside FastAPI on standard CPython 3.14.7
+and free-threaded CPython 3.14.7t. All 396 scored samples qualified.
+[RC14 GCP benchmark report](../benchmarks/results/2026-12-09/gcp-rc14-published/report.md)
 
 **Local validation.** The rc14 wheel was built with maturin 1.16.0 for
 CPython 3.13.18 and installed into a clean virtual environment with the CI

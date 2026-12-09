@@ -1,0 +1,991 @@
+{
+  "scored": {
+    "3.14.7": {
+      "python": "3.14.7",
+      "settings": {
+        "rounds": 3,
+        "duration": 4,
+        "warmup": 1,
+        "connections": 64,
+        "route_connections": {
+          "echo-c16": 16,
+          "cpu-inline": 16,
+          "cpu-sync": 16,
+          "large-echo": 16,
+          "bytes": 16,
+          "models256-c16": 16
+        },
+        "client_cpus": null,
+        "configs": "1-core,4-core",
+        "frameworks": "bessemer-rc14,bessemer-rc13,fastapi-standard",
+        "routes": "json,items,echo,echo-c16,cpu-inline,cpu-sync,large-echo,bytes,models256,models256-c16,io",
+        "check_bodies": true,
+        "wait_all_workers": true,
+        "worker_census": false,
+        "large_echo_input": {
+          "bytes": 69403,
+          "sha256": "4bb4a57404b9fd07a74eaa6cc13e930a4f9b6bc965f252599f07a951c1185ffc"
+        }
+      },
+      "hardware": {
+        "server": {
+          "kernel": "7.0.0-1021-gcp",
+          "cpu_model": "Intel(R) Xeon(R) Platinum 8481C CPU @ 2.70GHz",
+          "cpus": 4
+        },
+        "client": {
+          "kernel": "7.0.0-1021-gcp",
+          "cpu_model": "AMD EPYC 7B12",
+          "cpus": 16
+        }
+      },
+      "raw_sha256": "a060de2a47428b20f5e31e097fb99d8174031da866887078bd842a8191b0de5a",
+      "source": {
+        "source_commit": "678e3184f6280eae287a5e19616f7747e9ef20f1",
+        "release_commits": {
+          "rc14": "eb49eae768d77301a23dc75da98790a84f128a7f",
+          "rc13": "68ef1b3eb9fde4fc7355ce1e86a31618d7869e75"
+        },
+        "files": {
+          "benchmarks/compare/bessemer_app.py": "e67e76246863c5aa22c1a92d3febe506b6065503b30c4c758a95e5d6d4e1a299",
+          "benchmarks/compare/fastapi_app.py": "304217158f39212b78b253b2fbf45ea3a01a781f9447a8b09e6427734de2ed4d",
+          "benchmarks/compare/measurement.py": "398823bfe76dd74eb45a1fbfa9a33f0ac7d2186014bca0392efbdd1aa80bc2a0",
+          "benchmarks/compare/remote/bootstrap.sh": "9336fd6bbe8b1df2a2f0c85101e8169aed08429d680815bf6e891cc43fbc49e5",
+          "benchmarks/compare/remote/inspect_install.py": "b3f91dd73f3ea2541d7658e02a4146c16e16b30e5e9f5a78e1261c58e734d519",
+          "benchmarks/compare/remote/run_two_machines.sh": "532a605dad0c2eb1f72f365e7d0b0d2aa1079eb08bff9f10913d092aa04f3b1a",
+          "benchmarks/compare/run_compare.py": "760dd05bff8e9a0baa4081a6ed1d8c0e35edffc4d2922f4ddfba472c3448e6be",
+          "benchmarks/compare/server_agent.py": "6132235facda1a05763038fd07e9b63e9f9aaa723fc14160f2fee8cb5dfd6d95",
+          "benchmarks/compare/servers.py": "490ad40fe0df9bf5d9d2c7a64c6c3cfb820790856bb99b8ce03342cf7c43445d",
+          "benchmarks/compare/summarise.py": "9e85746d543afcde7228aaf6aab1e1ba29d897a44e41611ff0900d4f941fb000",
+          "benchmarks/compare/worker_census.py": "763111b3e3a5df05ef870d45d1a76b182c8d4cd0bd7e5a6b9bd3a04be58d27f9"
+        },
+        "bundle_sha256": "8a10161645b5224508cdfd8a645b78048664e7b7154fab633f460a968a896e14"
+      },
+      "builds": {
+        "rc14": {
+          "python_version": "3.14.7",
+          "free_threaded": false,
+          "gil_enabled": true,
+          "jit_enabled": false,
+          "versions": {
+            "pydantic": "2.14.4",
+            "pydantic-core": "2.50.5",
+            "annotated-types": "0.8.0",
+            "typing-extensions": "4.16.0",
+            "typing-inspection": "0.4.5",
+            "bessemer": "1.0.0rc14"
+          },
+          "wheel_filename": "bessemer-1.0.0rc14-cp314-cp314-manylinux_2_28_x86_64.whl",
+          "wheel_sha256": "326ed1ce7af59cb8ad1bb81d01b043459d58ab7157cd2663cfcc3eb7975d0e12",
+          "wheel_url": "https://files.pythonhosted.org/packages/f9/82/7733dcceb2a8e17b383c29373523c4cc4d0a0bebc5a01188f35c26a5f088/bessemer-1.0.0rc14-cp314-cp314-manylinux_2_28_x86_64.whl",
+          "native_sha256": "8989238d30ab3846c79749a6396d19c2e4e3a6a9e647f3ab6409036da416e86e"
+        },
+        "rc13": {
+          "python_version": "3.14.7",
+          "free_threaded": false,
+          "gil_enabled": true,
+          "jit_enabled": false,
+          "versions": {
+            "pydantic": "2.14.4",
+            "pydantic-core": "2.50.5",
+            "annotated-types": "0.8.0",
+            "typing-extensions": "4.16.0",
+            "typing-inspection": "0.4.5",
+            "bessemer": "1.0.0rc13"
+          },
+          "wheel_filename": "bessemer-1.0.0rc13-cp314-cp314-manylinux_2_28_x86_64.whl",
+          "wheel_sha256": "a8510bf5239e5103592ed696c8151e9efdf4857a3569a2e042a65052e81edbe1",
+          "wheel_url": "https://files.pythonhosted.org/packages/48/b9/1f765c0c6ba7e0589d9c9581126bac50ae830fc60ff7eb8a17a958bce829/bessemer-1.0.0rc13-cp314-cp314-manylinux_2_28_x86_64.whl",
+          "native_sha256": "b0bb1d581e617530aee98dc97a0d8452b9516b10e0b780827182061f0750fa64"
+        },
+        "fastapi": {
+          "python_version": "3.14.7",
+          "free_threaded": false,
+          "gil_enabled": true,
+          "jit_enabled": false,
+          "versions": {
+            "pydantic": "2.14.4",
+            "pydantic-core": "2.50.5",
+            "annotated-types": "0.8.0",
+            "typing-extensions": "4.16.0",
+            "typing-inspection": "0.4.5",
+            "fastapi": "0.165.0",
+            "starlette": "1.10.0",
+            "uvicorn": "0.55.0",
+            "uvloop": "0.23.0",
+            "httptools": "0.9.0"
+          }
+        }
+      },
+      "counts": {
+        "rc14": {
+          "qualified": 66,
+          "planned": 66,
+          "timed_counts_n": 66,
+          "timed_http_200": 16671044,
+          "timed_non_200": 0,
+          "timed_transport": 0,
+          "timed_failures": 0,
+          "timed_attempts": 16671044,
+          "warmup_counts_n": 66,
+          "warmup_http_200": 4100429,
+          "warmup_non_200": 0,
+          "warmup_transport": 0,
+          "warmup_failures": 0,
+          "warmup_attempts": 4100429,
+          "rps": 44164.635076383725,
+          "p99_ms": 1.54769
+        },
+        "rc13": {
+          "qualified": 66,
+          "planned": 66,
+          "timed_counts_n": 66,
+          "timed_http_200": 16753417,
+          "timed_non_200": 0,
+          "timed_transport": 0,
+          "timed_failures": 0,
+          "timed_attempts": 16753417,
+          "warmup_counts_n": 66,
+          "warmup_http_200": 4116799,
+          "warmup_non_200": 0,
+          "warmup_transport": 0,
+          "warmup_failures": 0,
+          "warmup_attempts": 4116799,
+          "rps": 44287.322116603435,
+          "p99_ms": 1.5605749999999998
+        },
+        "fastapi": {
+          "qualified": 66,
+          "planned": 66,
+          "timed_counts_n": 66,
+          "timed_http_200": 3292740,
+          "timed_non_200": 0,
+          "timed_transport": 0,
+          "timed_failures": 0,
+          "timed_attempts": 3292740,
+          "warmup_counts_n": 66,
+          "warmup_http_200": 797886,
+          "warmup_non_200": 0,
+          "warmup_transport": 0,
+          "warmup_failures": 0,
+          "warmup_attempts": 797886,
+          "rps": 8945.726143582608,
+          "p99_ms": 8.872795
+        }
+      }
+    },
+    "3.14.7t": {
+      "python": "3.14.7t",
+      "settings": {
+        "rounds": 3,
+        "duration": 4,
+        "warmup": 1,
+        "connections": 64,
+        "route_connections": {
+          "echo-c16": 16,
+          "cpu-inline": 16,
+          "cpu-sync": 16,
+          "large-echo": 16,
+          "bytes": 16,
+          "models256-c16": 16
+        },
+        "client_cpus": null,
+        "configs": "1-core,4-core",
+        "frameworks": "bessemer-rc14,bessemer-rc13,fastapi-standard",
+        "routes": "json,items,echo,echo-c16,cpu-inline,cpu-sync,large-echo,bytes,models256,models256-c16,io",
+        "check_bodies": true,
+        "wait_all_workers": true,
+        "worker_census": false,
+        "large_echo_input": {
+          "bytes": 69403,
+          "sha256": "4bb4a57404b9fd07a74eaa6cc13e930a4f9b6bc965f252599f07a951c1185ffc"
+        }
+      },
+      "hardware": {
+        "server": {
+          "kernel": "7.0.0-1021-gcp",
+          "cpu_model": "Intel(R) Xeon(R) Platinum 8481C CPU @ 2.70GHz",
+          "cpus": 4
+        },
+        "client": {
+          "kernel": "7.0.0-1021-gcp",
+          "cpu_model": "AMD EPYC 7B12",
+          "cpus": 16
+        }
+      },
+      "raw_sha256": "ed0b79ac7a18bae1b5405c89951960b0c4d241130708876b3002652516b0b830",
+      "source": {
+        "source_commit": "678e3184f6280eae287a5e19616f7747e9ef20f1",
+        "release_commits": {
+          "rc14": "eb49eae768d77301a23dc75da98790a84f128a7f",
+          "rc13": "68ef1b3eb9fde4fc7355ce1e86a31618d7869e75"
+        },
+        "files": {
+          "benchmarks/compare/bessemer_app.py": "e67e76246863c5aa22c1a92d3febe506b6065503b30c4c758a95e5d6d4e1a299",
+          "benchmarks/compare/fastapi_app.py": "304217158f39212b78b253b2fbf45ea3a01a781f9447a8b09e6427734de2ed4d",
+          "benchmarks/compare/measurement.py": "398823bfe76dd74eb45a1fbfa9a33f0ac7d2186014bca0392efbdd1aa80bc2a0",
+          "benchmarks/compare/remote/bootstrap.sh": "9336fd6bbe8b1df2a2f0c85101e8169aed08429d680815bf6e891cc43fbc49e5",
+          "benchmarks/compare/remote/inspect_install.py": "b3f91dd73f3ea2541d7658e02a4146c16e16b30e5e9f5a78e1261c58e734d519",
+          "benchmarks/compare/remote/run_two_machines.sh": "532a605dad0c2eb1f72f365e7d0b0d2aa1079eb08bff9f10913d092aa04f3b1a",
+          "benchmarks/compare/run_compare.py": "760dd05bff8e9a0baa4081a6ed1d8c0e35edffc4d2922f4ddfba472c3448e6be",
+          "benchmarks/compare/server_agent.py": "6132235facda1a05763038fd07e9b63e9f9aaa723fc14160f2fee8cb5dfd6d95",
+          "benchmarks/compare/servers.py": "490ad40fe0df9bf5d9d2c7a64c6c3cfb820790856bb99b8ce03342cf7c43445d",
+          "benchmarks/compare/summarise.py": "9e85746d543afcde7228aaf6aab1e1ba29d897a44e41611ff0900d4f941fb000",
+          "benchmarks/compare/worker_census.py": "763111b3e3a5df05ef870d45d1a76b182c8d4cd0bd7e5a6b9bd3a04be58d27f9"
+        },
+        "bundle_sha256": "8389e89a1f745566ed5fec96153c356e2960a7eb0e89a96b99efe58e5c4b2a9d"
+      },
+      "builds": {
+        "rc14": {
+          "python_version": "3.14.7",
+          "free_threaded": true,
+          "gil_enabled": false,
+          "jit_enabled": false,
+          "versions": {
+            "pydantic": "2.14.4",
+            "pydantic-core": "2.50.5",
+            "annotated-types": "0.8.0",
+            "typing-extensions": "4.16.0",
+            "typing-inspection": "0.4.5",
+            "bessemer": "1.0.0rc14"
+          },
+          "wheel_filename": "bessemer-1.0.0rc14-cp314-cp314t-manylinux_2_28_x86_64.whl",
+          "wheel_sha256": "31f33ab15365c85c9d3c79c91a0a8810a69613597ba947d2b0843c62508239cb",
+          "wheel_url": "https://files.pythonhosted.org/packages/a4/02/90a7e13d3d37c9ad1597fa43b98dd8cbf78f9532cd30fb43c67325df3574/bessemer-1.0.0rc14-cp314-cp314t-manylinux_2_28_x86_64.whl",
+          "native_sha256": "2bb187dd110600a93ef17c1dcae091f88670b41d405c56b970b5aa8b5be4d17f"
+        },
+        "rc13": {
+          "python_version": "3.14.7",
+          "free_threaded": true,
+          "gil_enabled": false,
+          "jit_enabled": false,
+          "versions": {
+            "pydantic": "2.14.4",
+            "pydantic-core": "2.50.5",
+            "annotated-types": "0.8.0",
+            "typing-extensions": "4.16.0",
+            "typing-inspection": "0.4.5",
+            "bessemer": "1.0.0rc13"
+          },
+          "wheel_filename": "bessemer-1.0.0rc13-cp314-cp314t-manylinux_2_28_x86_64.whl",
+          "wheel_sha256": "d0b6419ae77974353dd656dbe8c36e52d016149f809ee9384576af941e6bc662",
+          "wheel_url": "https://files.pythonhosted.org/packages/e5/0a/2f2224abdbeaf6aa520da9c0599d81669b7bf78e65e4421e1b84e4e04154/bessemer-1.0.0rc13-cp314-cp314t-manylinux_2_28_x86_64.whl",
+          "native_sha256": "58500ff782a66f5a323fa495e6d029295c460de34a6420e83f3738510f300b3f"
+        },
+        "fastapi": {
+          "python_version": "3.14.7",
+          "free_threaded": true,
+          "gil_enabled": false,
+          "jit_enabled": false,
+          "versions": {
+            "pydantic": "2.14.4",
+            "pydantic-core": "2.50.5",
+            "annotated-types": "0.8.0",
+            "typing-extensions": "4.16.0",
+            "typing-inspection": "0.4.5",
+            "fastapi": "0.165.0",
+            "starlette": "1.10.0",
+            "uvicorn": "0.55.0",
+            "uvloop": "0.23.0",
+            "httptools": "0.9.0"
+          }
+        }
+      },
+      "counts": {
+        "rc14": {
+          "qualified": 66,
+          "planned": 66,
+          "timed_counts_n": 66,
+          "timed_http_200": 15983029,
+          "timed_non_200": 0,
+          "timed_transport": 0,
+          "timed_failures": 0,
+          "timed_attempts": 15983029,
+          "warmup_counts_n": 66,
+          "warmup_http_200": 3950234,
+          "warmup_non_200": 0,
+          "warmup_transport": 0,
+          "warmup_failures": 0,
+          "warmup_attempts": 3950234,
+          "rps": 42035.32525904747,
+          "p99_ms": 1.6059949999999998
+        },
+        "rc13": {
+          "qualified": 66,
+          "planned": 66,
+          "timed_counts_n": 66,
+          "timed_http_200": 15898365,
+          "timed_non_200": 0,
+          "timed_transport": 0,
+          "timed_failures": 0,
+          "timed_attempts": 15898365,
+          "warmup_counts_n": 66,
+          "warmup_http_200": 3915244,
+          "warmup_non_200": 0,
+          "warmup_transport": 0,
+          "warmup_failures": 0,
+          "warmup_attempts": 3915244,
+          "rps": 42384.3534441158,
+          "p99_ms": 1.6193555000000002
+        },
+        "fastapi": {
+          "qualified": 66,
+          "planned": 66,
+          "timed_counts_n": 66,
+          "timed_http_200": 3064790,
+          "timed_non_200": 0,
+          "timed_transport": 0,
+          "timed_failures": 0,
+          "timed_attempts": 3064790,
+          "warmup_counts_n": 66,
+          "warmup_http_200": 739701,
+          "warmup_non_200": 0,
+          "warmup_transport": 0,
+          "warmup_failures": 0,
+          "warmup_attempts": 739701,
+          "rps": 8580.992323911945,
+          "p99_ms": 11.577644
+        }
+      }
+    }
+  },
+  "smoke": {
+    "3.14.7": {
+      "python": "3.14.7",
+      "settings": {
+        "rounds": 1,
+        "duration": 1,
+        "warmup": 1,
+        "connections": 4,
+        "route_connections": {},
+        "client_cpus": null,
+        "configs": "4-core",
+        "frameworks": "bessemer-rc14,bessemer-rc13,fastapi-standard",
+        "routes": "json,items,echo,echo-c16,cpu-inline,cpu-sync,large-echo,bytes,models256,models256-c16,io",
+        "check_bodies": true,
+        "wait_all_workers": true,
+        "worker_census": false,
+        "large_echo_input": {
+          "bytes": 69403,
+          "sha256": "4bb4a57404b9fd07a74eaa6cc13e930a4f9b6bc965f252599f07a951c1185ffc"
+        }
+      },
+      "hardware": {
+        "server": {
+          "kernel": "7.0.0-1021-gcp",
+          "cpu_model": "Intel(R) Xeon(R) Platinum 8481C CPU @ 2.70GHz",
+          "cpus": 4
+        },
+        "client": {
+          "kernel": "7.0.0-1021-gcp",
+          "cpu_model": "AMD EPYC 7B12",
+          "cpus": 16
+        }
+      },
+      "raw_sha256": "de5a7d3c29f6c8810a477964a7472925c4c69ca90d8d722821fb382dac5827ff",
+      "source": {
+        "source_commit": "678e3184f6280eae287a5e19616f7747e9ef20f1",
+        "release_commits": {
+          "rc14": "eb49eae768d77301a23dc75da98790a84f128a7f",
+          "rc13": "68ef1b3eb9fde4fc7355ce1e86a31618d7869e75"
+        },
+        "files": {
+          "benchmarks/compare/bessemer_app.py": "e67e76246863c5aa22c1a92d3febe506b6065503b30c4c758a95e5d6d4e1a299",
+          "benchmarks/compare/fastapi_app.py": "304217158f39212b78b253b2fbf45ea3a01a781f9447a8b09e6427734de2ed4d",
+          "benchmarks/compare/measurement.py": "398823bfe76dd74eb45a1fbfa9a33f0ac7d2186014bca0392efbdd1aa80bc2a0",
+          "benchmarks/compare/remote/bootstrap.sh": "9336fd6bbe8b1df2a2f0c85101e8169aed08429d680815bf6e891cc43fbc49e5",
+          "benchmarks/compare/remote/inspect_install.py": "b3f91dd73f3ea2541d7658e02a4146c16e16b30e5e9f5a78e1261c58e734d519",
+          "benchmarks/compare/remote/run_two_machines.sh": "532a605dad0c2eb1f72f365e7d0b0d2aa1079eb08bff9f10913d092aa04f3b1a",
+          "benchmarks/compare/run_compare.py": "760dd05bff8e9a0baa4081a6ed1d8c0e35edffc4d2922f4ddfba472c3448e6be",
+          "benchmarks/compare/server_agent.py": "6132235facda1a05763038fd07e9b63e9f9aaa723fc14160f2fee8cb5dfd6d95",
+          "benchmarks/compare/servers.py": "490ad40fe0df9bf5d9d2c7a64c6c3cfb820790856bb99b8ce03342cf7c43445d",
+          "benchmarks/compare/summarise.py": "9e85746d543afcde7228aaf6aab1e1ba29d897a44e41611ff0900d4f941fb000",
+          "benchmarks/compare/worker_census.py": "763111b3e3a5df05ef870d45d1a76b182c8d4cd0bd7e5a6b9bd3a04be58d27f9"
+        },
+        "bundle_sha256": "92af8bc03b0722f9149422ad46c90cd626a394a3d6bef2aa595969d2c46211c7"
+      },
+      "builds": {
+        "rc14": {
+          "python_version": "3.14.7",
+          "free_threaded": false,
+          "gil_enabled": true,
+          "jit_enabled": false,
+          "versions": {
+            "pydantic": "2.14.4",
+            "pydantic-core": "2.50.5",
+            "annotated-types": "0.8.0",
+            "typing-extensions": "4.16.0",
+            "typing-inspection": "0.4.5",
+            "bessemer": "1.0.0rc14"
+          },
+          "wheel_filename": "bessemer-1.0.0rc14-cp314-cp314-manylinux_2_28_x86_64.whl",
+          "wheel_sha256": "326ed1ce7af59cb8ad1bb81d01b043459d58ab7157cd2663cfcc3eb7975d0e12",
+          "wheel_url": "https://files.pythonhosted.org/packages/f9/82/7733dcceb2a8e17b383c29373523c4cc4d0a0bebc5a01188f35c26a5f088/bessemer-1.0.0rc14-cp314-cp314-manylinux_2_28_x86_64.whl",
+          "native_sha256": "8989238d30ab3846c79749a6396d19c2e4e3a6a9e647f3ab6409036da416e86e"
+        },
+        "rc13": {
+          "python_version": "3.14.7",
+          "free_threaded": false,
+          "gil_enabled": true,
+          "jit_enabled": false,
+          "versions": {
+            "pydantic": "2.14.4",
+            "pydantic-core": "2.50.5",
+            "annotated-types": "0.8.0",
+            "typing-extensions": "4.16.0",
+            "typing-inspection": "0.4.5",
+            "bessemer": "1.0.0rc13"
+          },
+          "wheel_filename": "bessemer-1.0.0rc13-cp314-cp314-manylinux_2_28_x86_64.whl",
+          "wheel_sha256": "a8510bf5239e5103592ed696c8151e9efdf4857a3569a2e042a65052e81edbe1",
+          "wheel_url": "https://files.pythonhosted.org/packages/48/b9/1f765c0c6ba7e0589d9c9581126bac50ae830fc60ff7eb8a17a958bce829/bessemer-1.0.0rc13-cp314-cp314-manylinux_2_28_x86_64.whl",
+          "native_sha256": "b0bb1d581e617530aee98dc97a0d8452b9516b10e0b780827182061f0750fa64"
+        },
+        "fastapi": {
+          "python_version": "3.14.7",
+          "free_threaded": false,
+          "gil_enabled": true,
+          "jit_enabled": false,
+          "versions": {
+            "pydantic": "2.14.4",
+            "pydantic-core": "2.50.5",
+            "annotated-types": "0.8.0",
+            "typing-extensions": "4.16.0",
+            "typing-inspection": "0.4.5",
+            "fastapi": "0.165.0",
+            "starlette": "1.10.0",
+            "uvicorn": "0.55.0",
+            "uvloop": "0.23.0",
+            "httptools": "0.9.0"
+          }
+        }
+      },
+      "counts": {
+        "rc14": {
+          "qualified": 11,
+          "planned": 11,
+          "timed_counts_n": 11,
+          "timed_http_200": 134949,
+          "timed_non_200": 0,
+          "timed_transport": 0,
+          "timed_failures": 0,
+          "timed_attempts": 134949,
+          "warmup_counts_n": 11,
+          "warmup_http_200": 131883,
+          "warmup_non_200": 0,
+          "warmup_transport": 0,
+          "warmup_failures": 0,
+          "warmup_attempts": 131883,
+          "rps": 17145.079104736556,
+          "p99_ms": 0.38141899999999995
+        },
+        "rc13": {
+          "qualified": 11,
+          "planned": 11,
+          "timed_counts_n": 11,
+          "timed_http_200": 129548,
+          "timed_non_200": 0,
+          "timed_transport": 0,
+          "timed_failures": 0,
+          "timed_attempts": 129548,
+          "warmup_counts_n": 11,
+          "warmup_http_200": 127200,
+          "warmup_non_200": 0,
+          "warmup_transport": 0,
+          "warmup_failures": 0,
+          "warmup_attempts": 127200,
+          "rps": 15315.387869596561,
+          "p99_ms": 0.42257999999999996
+        },
+        "fastapi": {
+          "qualified": 11,
+          "planned": 11,
+          "timed_counts_n": 11,
+          "timed_http_200": 72704,
+          "timed_non_200": 0,
+          "timed_transport": 0,
+          "timed_failures": 0,
+          "timed_attempts": 72704,
+          "warmup_counts_n": 11,
+          "warmup_http_200": 69685,
+          "warmup_non_200": 0,
+          "warmup_transport": 0,
+          "warmup_failures": 0,
+          "warmup_attempts": 69685,
+          "rps": 7173.299717960041,
+          "p99_ms": 0.738839
+        }
+      }
+    },
+    "3.14.7t": {
+      "python": "3.14.7t",
+      "settings": {
+        "rounds": 1,
+        "duration": 1,
+        "warmup": 1,
+        "connections": 4,
+        "route_connections": {},
+        "client_cpus": null,
+        "configs": "4-core",
+        "frameworks": "bessemer-rc14,bessemer-rc13,fastapi-standard",
+        "routes": "json,items,echo,echo-c16,cpu-inline,cpu-sync,large-echo,bytes,models256,models256-c16,io",
+        "check_bodies": true,
+        "wait_all_workers": true,
+        "worker_census": false,
+        "large_echo_input": {
+          "bytes": 69403,
+          "sha256": "4bb4a57404b9fd07a74eaa6cc13e930a4f9b6bc965f252599f07a951c1185ffc"
+        }
+      },
+      "hardware": {
+        "server": {
+          "kernel": "7.0.0-1021-gcp",
+          "cpu_model": "Intel(R) Xeon(R) Platinum 8481C CPU @ 2.70GHz",
+          "cpus": 4
+        },
+        "client": {
+          "kernel": "7.0.0-1021-gcp",
+          "cpu_model": "AMD EPYC 7B12",
+          "cpus": 16
+        }
+      },
+      "raw_sha256": "989a824c6497b7807c167dfb4060747006dcbfdae6d0bc8b516368062215686c",
+      "source": {
+        "source_commit": "678e3184f6280eae287a5e19616f7747e9ef20f1",
+        "release_commits": {
+          "rc14": "eb49eae768d77301a23dc75da98790a84f128a7f",
+          "rc13": "68ef1b3eb9fde4fc7355ce1e86a31618d7869e75"
+        },
+        "files": {
+          "benchmarks/compare/bessemer_app.py": "e67e76246863c5aa22c1a92d3febe506b6065503b30c4c758a95e5d6d4e1a299",
+          "benchmarks/compare/fastapi_app.py": "304217158f39212b78b253b2fbf45ea3a01a781f9447a8b09e6427734de2ed4d",
+          "benchmarks/compare/measurement.py": "398823bfe76dd74eb45a1fbfa9a33f0ac7d2186014bca0392efbdd1aa80bc2a0",
+          "benchmarks/compare/remote/bootstrap.sh": "9336fd6bbe8b1df2a2f0c85101e8169aed08429d680815bf6e891cc43fbc49e5",
+          "benchmarks/compare/remote/inspect_install.py": "b3f91dd73f3ea2541d7658e02a4146c16e16b30e5e9f5a78e1261c58e734d519",
+          "benchmarks/compare/remote/run_two_machines.sh": "532a605dad0c2eb1f72f365e7d0b0d2aa1079eb08bff9f10913d092aa04f3b1a",
+          "benchmarks/compare/run_compare.py": "760dd05bff8e9a0baa4081a6ed1d8c0e35edffc4d2922f4ddfba472c3448e6be",
+          "benchmarks/compare/server_agent.py": "6132235facda1a05763038fd07e9b63e9f9aaa723fc14160f2fee8cb5dfd6d95",
+          "benchmarks/compare/servers.py": "490ad40fe0df9bf5d9d2c7a64c6c3cfb820790856bb99b8ce03342cf7c43445d",
+          "benchmarks/compare/summarise.py": "9e85746d543afcde7228aaf6aab1e1ba29d897a44e41611ff0900d4f941fb000",
+          "benchmarks/compare/worker_census.py": "763111b3e3a5df05ef870d45d1a76b182c8d4cd0bd7e5a6b9bd3a04be58d27f9"
+        },
+        "bundle_sha256": "4e8a0b05471c6e71d1802efde03688dba8047fddb9871a276a5a46fd565a843e"
+      },
+      "builds": {
+        "rc14": {
+          "python_version": "3.14.7",
+          "free_threaded": true,
+          "gil_enabled": false,
+          "jit_enabled": false,
+          "versions": {
+            "pydantic": "2.14.4",
+            "pydantic-core": "2.50.5",
+            "annotated-types": "0.8.0",
+            "typing-extensions": "4.16.0",
+            "typing-inspection": "0.4.5",
+            "bessemer": "1.0.0rc14"
+          },
+          "wheel_filename": "bessemer-1.0.0rc14-cp314-cp314t-manylinux_2_28_x86_64.whl",
+          "wheel_sha256": "31f33ab15365c85c9d3c79c91a0a8810a69613597ba947d2b0843c62508239cb",
+          "wheel_url": "https://files.pythonhosted.org/packages/a4/02/90a7e13d3d37c9ad1597fa43b98dd8cbf78f9532cd30fb43c67325df3574/bessemer-1.0.0rc14-cp314-cp314t-manylinux_2_28_x86_64.whl",
+          "native_sha256": "2bb187dd110600a93ef17c1dcae091f88670b41d405c56b970b5aa8b5be4d17f"
+        },
+        "rc13": {
+          "python_version": "3.14.7",
+          "free_threaded": true,
+          "gil_enabled": false,
+          "jit_enabled": false,
+          "versions": {
+            "pydantic": "2.14.4",
+            "pydantic-core": "2.50.5",
+            "annotated-types": "0.8.0",
+            "typing-extensions": "4.16.0",
+            "typing-inspection": "0.4.5",
+            "bessemer": "1.0.0rc13"
+          },
+          "wheel_filename": "bessemer-1.0.0rc13-cp314-cp314t-manylinux_2_28_x86_64.whl",
+          "wheel_sha256": "d0b6419ae77974353dd656dbe8c36e52d016149f809ee9384576af941e6bc662",
+          "wheel_url": "https://files.pythonhosted.org/packages/e5/0a/2f2224abdbeaf6aa520da9c0599d81669b7bf78e65e4421e1b84e4e04154/bessemer-1.0.0rc13-cp314-cp314t-manylinux_2_28_x86_64.whl",
+          "native_sha256": "58500ff782a66f5a323fa495e6d029295c460de34a6420e83f3738510f300b3f"
+        },
+        "fastapi": {
+          "python_version": "3.14.7",
+          "free_threaded": true,
+          "gil_enabled": false,
+          "jit_enabled": false,
+          "versions": {
+            "pydantic": "2.14.4",
+            "pydantic-core": "2.50.5",
+            "annotated-types": "0.8.0",
+            "typing-extensions": "4.16.0",
+            "typing-inspection": "0.4.5",
+            "fastapi": "0.165.0",
+            "starlette": "1.10.0",
+            "uvicorn": "0.55.0",
+            "uvloop": "0.23.0",
+            "httptools": "0.9.0"
+          }
+        }
+      },
+      "counts": {
+        "rc14": {
+          "qualified": 11,
+          "planned": 11,
+          "timed_counts_n": 11,
+          "timed_http_200": 115809,
+          "timed_non_200": 0,
+          "timed_transport": 0,
+          "timed_failures": 0,
+          "timed_attempts": 115809,
+          "warmup_counts_n": 11,
+          "warmup_http_200": 114031,
+          "warmup_non_200": 0,
+          "warmup_transport": 0,
+          "warmup_failures": 0,
+          "warmup_attempts": 114031,
+          "rps": 14269.798999893625,
+          "p99_ms": 0.43878100000000003
+        },
+        "rc13": {
+          "qualified": 11,
+          "planned": 11,
+          "timed_counts_n": 11,
+          "timed_http_200": 115668,
+          "timed_non_200": 0,
+          "timed_transport": 0,
+          "timed_failures": 0,
+          "timed_attempts": 115668,
+          "warmup_counts_n": 11,
+          "warmup_http_200": 116079,
+          "warmup_non_200": 0,
+          "warmup_transport": 0,
+          "warmup_failures": 0,
+          "warmup_attempts": 116079,
+          "rps": 13640.415499929153,
+          "p99_ms": 0.456061
+        },
+        "fastapi": {
+          "qualified": 11,
+          "planned": 11,
+          "timed_counts_n": 11,
+          "timed_http_200": 68772,
+          "timed_non_200": 0,
+          "timed_transport": 0,
+          "timed_failures": 0,
+          "timed_attempts": 68772,
+          "warmup_counts_n": 11,
+          "warmup_http_200": 65354,
+          "warmup_non_200": 0,
+          "warmup_transport": 0,
+          "warmup_failures": 0,
+          "warmup_attempts": 65354,
+          "rps": 5707.102975969396,
+          "p99_ms": 0.8769399999999999
+        }
+      }
+    }
+  },
+  "capacity": {
+    "3.14.7": {
+      "python": "3.14.7",
+      "settings": {
+        "rounds": 2,
+        "duration": 4,
+        "warmup": 1,
+        "connections": 256,
+        "route_connections": {},
+        "client_cpus": null,
+        "configs": "4-core",
+        "frameworks": "bessemer-rc14,bessemer-rc13",
+        "routes": "json,items",
+        "check_bodies": true,
+        "wait_all_workers": true,
+        "worker_census": true
+      },
+      "hardware": {
+        "server": {
+          "kernel": "7.0.0-1021-gcp",
+          "cpu_model": "Intel(R) Xeon(R) Platinum 8481C CPU @ 2.70GHz",
+          "cpus": 4
+        },
+        "client": {
+          "kernel": "7.0.0-1021-gcp",
+          "cpu_model": "AMD EPYC 7B12",
+          "cpus": 16
+        }
+      },
+      "raw_sha256": "0450017db2fecc7b8456048389863e55f93b55c2a20b7147bc3f1e466bbeb4ff",
+      "source": {
+        "source_commit": "678e3184f6280eae287a5e19616f7747e9ef20f1",
+        "release_commits": {
+          "rc14": "eb49eae768d77301a23dc75da98790a84f128a7f",
+          "rc13": "68ef1b3eb9fde4fc7355ce1e86a31618d7869e75"
+        },
+        "files": {
+          "benchmarks/compare/bessemer_app.py": "e67e76246863c5aa22c1a92d3febe506b6065503b30c4c758a95e5d6d4e1a299",
+          "benchmarks/compare/fastapi_app.py": "304217158f39212b78b253b2fbf45ea3a01a781f9447a8b09e6427734de2ed4d",
+          "benchmarks/compare/measurement.py": "398823bfe76dd74eb45a1fbfa9a33f0ac7d2186014bca0392efbdd1aa80bc2a0",
+          "benchmarks/compare/remote/bootstrap.sh": "9336fd6bbe8b1df2a2f0c85101e8169aed08429d680815bf6e891cc43fbc49e5",
+          "benchmarks/compare/remote/inspect_install.py": "b3f91dd73f3ea2541d7658e02a4146c16e16b30e5e9f5a78e1261c58e734d519",
+          "benchmarks/compare/remote/run_two_machines.sh": "532a605dad0c2eb1f72f365e7d0b0d2aa1079eb08bff9f10913d092aa04f3b1a",
+          "benchmarks/compare/run_compare.py": "760dd05bff8e9a0baa4081a6ed1d8c0e35edffc4d2922f4ddfba472c3448e6be",
+          "benchmarks/compare/server_agent.py": "6132235facda1a05763038fd07e9b63e9f9aaa723fc14160f2fee8cb5dfd6d95",
+          "benchmarks/compare/servers.py": "490ad40fe0df9bf5d9d2c7a64c6c3cfb820790856bb99b8ce03342cf7c43445d",
+          "benchmarks/compare/summarise.py": "9e85746d543afcde7228aaf6aab1e1ba29d897a44e41611ff0900d4f941fb000",
+          "benchmarks/compare/worker_census.py": "763111b3e3a5df05ef870d45d1a76b182c8d4cd0bd7e5a6b9bd3a04be58d27f9"
+        },
+        "bundle_sha256": "a296f6b2ae23253148167f78e6e2358efaac240f580bb89d42e7f01c85033146"
+      },
+      "builds": {
+        "rc14": {
+          "python_version": "3.14.7",
+          "free_threaded": false,
+          "gil_enabled": true,
+          "jit_enabled": false,
+          "versions": {
+            "pydantic": "2.14.4",
+            "pydantic-core": "2.50.5",
+            "annotated-types": "0.8.0",
+            "typing-extensions": "4.16.0",
+            "typing-inspection": "0.4.5",
+            "bessemer": "1.0.0rc14"
+          },
+          "wheel_filename": "bessemer-1.0.0rc14-cp314-cp314-manylinux_2_28_x86_64.whl",
+          "wheel_sha256": "326ed1ce7af59cb8ad1bb81d01b043459d58ab7157cd2663cfcc3eb7975d0e12",
+          "wheel_url": "https://files.pythonhosted.org/packages/f9/82/7733dcceb2a8e17b383c29373523c4cc4d0a0bebc5a01188f35c26a5f088/bessemer-1.0.0rc14-cp314-cp314-manylinux_2_28_x86_64.whl",
+          "native_sha256": "8989238d30ab3846c79749a6396d19c2e4e3a6a9e647f3ab6409036da416e86e"
+        },
+        "rc13": {
+          "python_version": "3.14.7",
+          "free_threaded": false,
+          "gil_enabled": true,
+          "jit_enabled": false,
+          "versions": {
+            "pydantic": "2.14.4",
+            "pydantic-core": "2.50.5",
+            "annotated-types": "0.8.0",
+            "typing-extensions": "4.16.0",
+            "typing-inspection": "0.4.5",
+            "bessemer": "1.0.0rc13"
+          },
+          "wheel_filename": "bessemer-1.0.0rc13-cp314-cp314-manylinux_2_28_x86_64.whl",
+          "wheel_sha256": "a8510bf5239e5103592ed696c8151e9efdf4857a3569a2e042a65052e81edbe1",
+          "wheel_url": "https://files.pythonhosted.org/packages/48/b9/1f765c0c6ba7e0589d9c9581126bac50ae830fc60ff7eb8a17a958bce829/bessemer-1.0.0rc13-cp314-cp314-manylinux_2_28_x86_64.whl",
+          "native_sha256": "b0bb1d581e617530aee98dc97a0d8452b9516b10e0b780827182061f0750fa64"
+        },
+        "fastapi": {
+          "python_version": "3.14.7",
+          "free_threaded": false,
+          "gil_enabled": true,
+          "jit_enabled": false,
+          "versions": {
+            "pydantic": "2.14.4",
+            "pydantic-core": "2.50.5",
+            "annotated-types": "0.8.0",
+            "typing-extensions": "4.16.0",
+            "typing-inspection": "0.4.5",
+            "fastapi": "0.165.0",
+            "starlette": "1.10.0",
+            "uvicorn": "0.55.0",
+            "uvloop": "0.23.0",
+            "httptools": "0.9.0"
+          }
+        }
+      },
+      "counts": {
+        "rc14": {
+          "qualified": 4,
+          "planned": 4,
+          "timed_counts_n": 4,
+          "timed_http_200": 5580855,
+          "timed_non_200": 0,
+          "timed_transport": 0,
+          "timed_failures": 0,
+          "timed_attempts": 5580855,
+          "warmup_counts_n": 4,
+          "warmup_http_200": 1368565,
+          "warmup_non_200": 0,
+          "warmup_transport": 0,
+          "warmup_failures": 0,
+          "warmup_attempts": 1368565,
+          "rps": 348521.92006136535,
+          "p99_ms": 1.7842745
+        },
+        "rc13": {
+          "qualified": 4,
+          "planned": 4,
+          "timed_counts_n": 4,
+          "timed_http_200": 5605248,
+          "timed_non_200": 0,
+          "timed_transport": 0,
+          "timed_failures": 0,
+          "timed_attempts": 5605248,
+          "warmup_counts_n": 4,
+          "warmup_http_200": 1371111,
+          "warmup_non_200": 0,
+          "warmup_transport": 0,
+          "warmup_failures": 0,
+          "warmup_attempts": 1371111,
+          "rps": 350508.9524431529,
+          "p99_ms": 1.90798
+        }
+      }
+    },
+    "3.14.7t": {
+      "python": "3.14.7t",
+      "settings": {
+        "rounds": 2,
+        "duration": 4,
+        "warmup": 1,
+        "connections": 256,
+        "route_connections": {},
+        "client_cpus": null,
+        "configs": "4-core",
+        "frameworks": "bessemer-rc14,bessemer-rc13",
+        "routes": "json,items",
+        "check_bodies": true,
+        "wait_all_workers": true,
+        "worker_census": true
+      },
+      "hardware": {
+        "server": {
+          "kernel": "7.0.0-1021-gcp",
+          "cpu_model": "Intel(R) Xeon(R) Platinum 8481C CPU @ 2.70GHz",
+          "cpus": 4
+        },
+        "client": {
+          "kernel": "7.0.0-1021-gcp",
+          "cpu_model": "AMD EPYC 7B12",
+          "cpus": 16
+        }
+      },
+      "raw_sha256": "6c50912db517443c306ffca0341ba48295657790390afb6b44064fb2900c7d7d",
+      "source": {
+        "source_commit": "678e3184f6280eae287a5e19616f7747e9ef20f1",
+        "release_commits": {
+          "rc14": "eb49eae768d77301a23dc75da98790a84f128a7f",
+          "rc13": "68ef1b3eb9fde4fc7355ce1e86a31618d7869e75"
+        },
+        "files": {
+          "benchmarks/compare/bessemer_app.py": "e67e76246863c5aa22c1a92d3febe506b6065503b30c4c758a95e5d6d4e1a299",
+          "benchmarks/compare/fastapi_app.py": "304217158f39212b78b253b2fbf45ea3a01a781f9447a8b09e6427734de2ed4d",
+          "benchmarks/compare/measurement.py": "398823bfe76dd74eb45a1fbfa9a33f0ac7d2186014bca0392efbdd1aa80bc2a0",
+          "benchmarks/compare/remote/bootstrap.sh": "9336fd6bbe8b1df2a2f0c85101e8169aed08429d680815bf6e891cc43fbc49e5",
+          "benchmarks/compare/remote/inspect_install.py": "b3f91dd73f3ea2541d7658e02a4146c16e16b30e5e9f5a78e1261c58e734d519",
+          "benchmarks/compare/remote/run_two_machines.sh": "532a605dad0c2eb1f72f365e7d0b0d2aa1079eb08bff9f10913d092aa04f3b1a",
+          "benchmarks/compare/run_compare.py": "760dd05bff8e9a0baa4081a6ed1d8c0e35edffc4d2922f4ddfba472c3448e6be",
+          "benchmarks/compare/server_agent.py": "6132235facda1a05763038fd07e9b63e9f9aaa723fc14160f2fee8cb5dfd6d95",
+          "benchmarks/compare/servers.py": "490ad40fe0df9bf5d9d2c7a64c6c3cfb820790856bb99b8ce03342cf7c43445d",
+          "benchmarks/compare/summarise.py": "9e85746d543afcde7228aaf6aab1e1ba29d897a44e41611ff0900d4f941fb000",
+          "benchmarks/compare/worker_census.py": "763111b3e3a5df05ef870d45d1a76b182c8d4cd0bd7e5a6b9bd3a04be58d27f9"
+        },
+        "bundle_sha256": "8af040ec57270f142fcb5efdd1359ce4152c20320b32c227bed6d47f71c049b0"
+      },
+      "builds": {
+        "rc14": {
+          "python_version": "3.14.7",
+          "free_threaded": true,
+          "gil_enabled": false,
+          "jit_enabled": false,
+          "versions": {
+            "pydantic": "2.14.4",
+            "pydantic-core": "2.50.5",
+            "annotated-types": "0.8.0",
+            "typing-extensions": "4.16.0",
+            "typing-inspection": "0.4.5",
+            "bessemer": "1.0.0rc14"
+          },
+          "wheel_filename": "bessemer-1.0.0rc14-cp314-cp314t-manylinux_2_28_x86_64.whl",
+          "wheel_sha256": "31f33ab15365c85c9d3c79c91a0a8810a69613597ba947d2b0843c62508239cb",
+          "wheel_url": "https://files.pythonhosted.org/packages/a4/02/90a7e13d3d37c9ad1597fa43b98dd8cbf78f9532cd30fb43c67325df3574/bessemer-1.0.0rc14-cp314-cp314t-manylinux_2_28_x86_64.whl",
+          "native_sha256": "2bb187dd110600a93ef17c1dcae091f88670b41d405c56b970b5aa8b5be4d17f"
+        },
+        "rc13": {
+          "python_version": "3.14.7",
+          "free_threaded": true,
+          "gil_enabled": false,
+          "jit_enabled": false,
+          "versions": {
+            "pydantic": "2.14.4",
+            "pydantic-core": "2.50.5",
+            "annotated-types": "0.8.0",
+            "typing-extensions": "4.16.0",
+            "typing-inspection": "0.4.5",
+            "bessemer": "1.0.0rc13"
+          },
+          "wheel_filename": "bessemer-1.0.0rc13-cp314-cp314t-manylinux_2_28_x86_64.whl",
+          "wheel_sha256": "d0b6419ae77974353dd656dbe8c36e52d016149f809ee9384576af941e6bc662",
+          "wheel_url": "https://files.pythonhosted.org/packages/e5/0a/2f2224abdbeaf6aa520da9c0599d81669b7bf78e65e4421e1b84e4e04154/bessemer-1.0.0rc13-cp314-cp314t-manylinux_2_28_x86_64.whl",
+          "native_sha256": "58500ff782a66f5a323fa495e6d029295c460de34a6420e83f3738510f300b3f"
+        },
+        "fastapi": {
+          "python_version": "3.14.7",
+          "free_threaded": true,
+          "gil_enabled": false,
+          "jit_enabled": false,
+          "versions": {
+            "pydantic": "2.14.4",
+            "pydantic-core": "2.50.5",
+            "annotated-types": "0.8.0",
+            "typing-extensions": "4.16.0",
+            "typing-inspection": "0.4.5",
+            "fastapi": "0.165.0",
+            "starlette": "1.10.0",
+            "uvicorn": "0.55.0",
+            "uvloop": "0.23.0",
+            "httptools": "0.9.0"
+          }
+        }
+      },
+      "counts": {
+        "rc14": {
+          "qualified": 4,
+          "planned": 4,
+          "timed_counts_n": 4,
+          "timed_http_200": 5508376,
+          "timed_non_200": 0,
+          "timed_transport": 0,
+          "timed_failures": 0,
+          "timed_attempts": 5508376,
+          "warmup_counts_n": 4,
+          "warmup_http_200": 1345047,
+          "warmup_non_200": 0,
+          "warmup_transport": 0,
+          "warmup_failures": 0,
+          "warmup_attempts": 1345047,
+          "rps": 344079.15396794,
+          "p99_ms": 1.7082895000000002
+        },
+        "rc13": {
+          "qualified": 4,
+          "planned": 4,
+          "timed_counts_n": 4,
+          "timed_http_200": 5509438,
+          "timed_non_200": 0,
+          "timed_transport": 0,
+          "timed_failures": 0,
+          "timed_attempts": 5509438,
+          "warmup_counts_n": 4,
+          "warmup_http_200": 1346939,
+          "warmup_non_200": 0,
+          "warmup_transport": 0,
+          "warmup_failures": 0,
+          "warmup_attempts": 1346939,
+          "rps": 342904.7703251145,
+          "p99_ms": 1.87886
+        }
+      }
+    }
+  },
+  "teardown": {
+    "zone": "us-central1-a",
+    "verified_at_utc": "2026-12-09T09:00:25+00:00",
+    "resources_remaining": {
+      "instances": 0,
+      "disks": 0,
+      "firewall-rules": 0,
+      "networks subnets": 0,
+      "networks": 0
+    }
+  }
+}
