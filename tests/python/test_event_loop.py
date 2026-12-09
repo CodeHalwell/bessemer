@@ -1373,8 +1373,18 @@ def hold(n: int):
             time.sleep(0.05)
         self.fail("the worker logged no layout line")
 
-    def _health_during_hold(self, server, n: int) -> tuple[float, list[float]]:
-        """How long the hold took, and native /healthz times during it."""
+    def _health_during_hold(
+        self, server, n: int
+    ) -> tuple[float, list[tuple[float, float]]]:
+        """How long the hold took, and native /healthz times during it.
+
+        Each probe opens a new connection, so accepting is covered as well as
+        serving, and records ``(connect, total)`` seconds. Probes are paced:
+        back to back they open thousands of loopback connections a second,
+        each leaving a client TIME_WAIT. macOS has 16,384 ephemeral ports and
+        retransmits a lost SYN after one second, so a probe there once took
+        1.00 s during a 0.91 s hold, longer than any wait for the GIL.
+        """
         held: list[float] = []
 
         def hold() -> None:
@@ -1389,9 +1399,18 @@ def hold(n: int):
         health = []
         while thread.is_alive():
             started = time.monotonic()
-            status, _, _ = server.request("GET", "/healthz")
-            health.append(time.monotonic() - started)
-            self.assertEqual(status, 200)
+            connection = http.client.HTTPConnection("127.0.0.1", server.port, timeout=5)
+            try:
+                connection.connect()
+                connected = time.monotonic() - started
+                connection.request("GET", "/healthz")
+                response = connection.getresponse()
+                response.read()
+            finally:
+                connection.close()
+            health.append((connected, time.monotonic() - started))
+            self.assertEqual(response.status, 200)
+            time.sleep(0.01)
         thread.join()
         return held[0], health
 
@@ -1423,7 +1442,13 @@ def hold(n: int):
         self.assertTrue(health, "no health request was made during the hold")
         # The I/O threads answer while the handler thread holds the GIL. On the
         # loop-thread layout the worst wait is most of the hold.
-        self.assertLess(max(health), 0.25, f"hold {held:.2f} s")
+        connect, slowest = max(health, key=lambda probe: probe[1])
+        self.assertLess(
+            slowest,
+            0.25,
+            f"hold {held:.2f} s; slowest of {len(health)} probes spent "
+            f"{connect:.3f} s connecting",
+        )
 
     def test_explicit_bessemer_keeps_the_loop_thread(self) -> None:
         # The way to get the single-thread layout back for such an
