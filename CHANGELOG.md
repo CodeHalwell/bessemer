@@ -9,6 +9,14 @@ package). Detailed test evidence for each candidate lives in
 
 ## [Unreleased]
 
+### Fixed
+
+- The native-health-during-GIL-hold test paces its probes instead of
+  opening thousands of loopback connections a second. On macOS a probe once
+  took 1.00 s, longer than the 0.91 s hold, which points to a one-second SYN
+  retransmit rather than a wait for the GIL. Failures now report how long the
+  slowest probe spent connecting.
+
 ## [1.0.0rc14] - 2026-12-08
 
 ### Security
