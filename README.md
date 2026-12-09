@@ -7,9 +7,9 @@ handlers with decorators, type hints, and ordinary Python functions.
 Bessemer runs the HTTP server and worker supervisor, with native routing,
 input parsing, and JSON encoding on supported request paths.
 
-On a typed path/query route with one pinned Linux worker, **Bessemer RC13
-served 13.96× as many requests per second as FastAPI** on standard Python
-and **13.53×** on free-threaded Python. [GCP benchmark report](https://github.com/CodeHalwell/bessemer/blob/main/benchmarks/results/2026-12-01/gcp-rc13-published/report.md)
+On a typed path/query route with one pinned Linux worker, **Bessemer RC14
+served 13.59× as many requests per second as FastAPI** on standard Python and
+**13.14×** on free-threaded Python. [GCP benchmark report](https://github.com/CodeHalwell/bessemer/blob/c52aeb659514ec3be0636ddc9cca1c3431c141e9/benchmarks/results/2026-12-09/gcp-rc14-published/report.md)
 
 ## Quick start
 
@@ -53,46 +53,48 @@ runtime serves `/healthz` directly in Rust. [Application API](https://github.com
 
 ## Performance
 
-The published RC13 and RC12 Linux x86-64 wheels ran alongside FastAPI 0.165.0
-with Uvicorn, uvloop and httptools. All three used the same GCP C3 server and a
-separate load generator. Across 11 workloads on standard and free-threaded
-CPython 3.14.7, all 396 scored samples qualified, serving 74,438,034 timed
-HTTP 200 responses with zero HTTP or transport failures.
+We ran the published Bessemer RC14 and RC13 Linux x86-64 wheels alongside
+FastAPI 0.165.0 with Uvicorn, uvloop and httptools. All three used the same GCP
+C3 server and a separate load generator. Across 11 workloads, all 396 scored
+samples qualified and served 71,663,385 timed HTTP 200 responses with zero HTTP
+or transport failures.
 
-The tables show median successful replies per second with four pinned workers.
-Each comparison is the median of three within-round throughput ratios.
+The tables show median successful replies per second with **four pinned workers**.
+Each throughput comparison is the median of three ratios, one from each round.
 
 ### Standard CPython 3.14.7
 
-| Workload | RC13 replies/s | FastAPI replies/s | RC13 / FastAPI | RC13 vs RC12 |
+| Workload | RC14 replies/s | FastAPI replies/s | RC14 / FastAPI | RC14 vs RC13 |
 | --- | ---: | ---: | ---: | ---: |
-| Small JSON | 274,120 | 43,127 | 6.36× | −2.2% |
-| Typed path and query | 275,923 | 33,770 | 8.22× | +0.4% |
-| 20-item typed JSON echo | 151,739 | 25,716 | 5.90× | −0.4% |
-| 1,000-item typed JSON echo | 6,748 | 1,958 | 3.45× | −1.3% |
-| 256-model response | 86,408 | 13,709 | 6.33× | +2.1% |
+| Small JSON | 254,616 | 43,248 | 5.89× | −1.0% |
+| Typed path and query | 254,899 | 33,807 | 7.54× | +0.1% |
+| 20-item typed JSON echo | 150,889 | 25,664 | 5.86× | −0.6% |
+| 1,000-item typed JSON echo | 6,796 | 1,965 | 3.46× | +0.2% |
+| 256-model response | 85,019 | 13,657 | 6.23× | −1.8% |
 
 ### Free-threaded CPython 3.14.7t
 
-| Workload | RC13 replies/s | FastAPI replies/s | RC13 / FastAPI | RC13 vs RC12 |
+| Workload | RC14 replies/s | FastAPI replies/s | RC14 / FastAPI | RC14 vs RC13 |
 | --- | ---: | ---: | ---: | ---: |
-| Small JSON | 264,902 | 42,022 | 6.30× | −2.2% |
-| Typed path and query | 266,187 | 32,437 | 8.22× | +5.2% |
-| 20-item typed JSON echo | 142,713 | 23,267 | 6.13× | +0.8% |
-| 1,000-item typed JSON echo | 6,083 | 1,784 | 3.41× | +0.3% |
-| 256-model response | 72,467 | 9,665 | 7.47× | −0.5% |
+| Small JSON | 254,491 | 42,323 | 6.04× | +0.5% |
+| Typed path and query | 252,024 | 32,635 | 7.72× | +1.5% |
+| 20-item typed JSON echo | 141,465 | 23,389 | 6.05× | −0.8% |
+| 1,000-item typed JSON echo | 5,959 | 1,792 | 3.32× | −2.1% |
+| 256-model response | 74,004 | 9,664 | 7.64× | +2.2% |
 
-Across both builds and worker counts, RC13 throughput was within 3% of RC12
-in 43 of 44 configurations. Four-worker free-threaded path/query gained 5.2%
-in throughput and its p99 latency fell 9.8%. Small JSON slowed by 2.2% on
-both builds with four workers, and p99 rose 11.4% on standard Python and
-4.4% on free-threaded Python.
+RC14 throughput was within 3% of RC13 in 42 of 44 configurations. The largest
+drop was the synchronous CPU checksum on four standard workers. Throughput fell
+7.7% and p99 latency rose 16.5%, although one of the three rounds gained
+throughput. With one free-threaded worker and 16 clients, the 256-model response
+gained 3.6% throughput across the paired rounds.
 
-For the four-worker CPU checksums, RC13 delivered 1.03–1.10× FastAPI
-throughput. The 256 KiB download reached 1.02× on both builds.
-[Full report and chart](https://github.com/CodeHalwell/bessemer/blob/main/benchmarks/results/2026-12-01/gcp-rc13-published/report.md) ·
-[Throughput, latency and sample data](https://github.com/CodeHalwell/bessemer/blob/main/benchmarks/results/2026-12-01/gcp-rc13-published/matrix.md) ·
-[Reproduce the benchmark](https://github.com/CodeHalwell/bessemer/blob/main/benchmarks/results/2026-12-01/gcp-rc13-published/reproduction.md)
+The gap to FastAPI varied by workload. With four workers, the CPU checksums
+reached 1.03–1.09× FastAPI throughput. The 256 KiB download reached 1.00× on
+standard Python and 1.01× on free-threaded Python.
+[Full report and chart](https://github.com/CodeHalwell/bessemer/blob/c52aeb659514ec3be0636ddc9cca1c3431c141e9/benchmarks/results/2026-12-09/gcp-rc14-published/report.md) ·
+[Throughput and p99 matrix](https://github.com/CodeHalwell/bessemer/blob/c52aeb659514ec3be0636ddc9cca1c3431c141e9/benchmarks/results/2026-12-09/gcp-rc14-published/matrix.md) ·
+[Per-sample data](https://github.com/CodeHalwell/bessemer/blob/c52aeb659514ec3be0636ddc9cca1c3431c141e9/benchmarks/results/2026-12-09/gcp-rc14-published/samples.csv) ·
+[Reproduce the benchmark](https://github.com/CodeHalwell/bessemer/blob/c52aeb659514ec3be0636ddc9cca1c3431c141e9/benchmarks/results/2026-12-09/gcp-rc14-published/reproduction.md)
 
 ## Coming from FastAPI
 
@@ -152,6 +154,7 @@ candidate with a frozen public API for 1.x. Source builds require Rust
 
 - [Application API and production example](https://github.com/CodeHalwell/bessemer/blob/main/docs/application-api.md)
 - [Container deployment and qualification](https://github.com/CodeHalwell/bessemer/blob/main/docs/deployment.md)
+- [Previous RC13 benchmark report](https://github.com/CodeHalwell/bessemer/blob/main/benchmarks/results/2026-12-01/gcp-rc13-published/report.md)
 - [Earlier GCP benchmark with native Axum](https://github.com/CodeHalwell/bessemer/blob/main/benchmarks/results/2026-11-24/gcp-main-678e318/report.md)
 - [Workload cost and capacity analysis](https://github.com/CodeHalwell/bessemer/blob/main/docs/performance-cost.md)
 - [Changelog](https://github.com/CodeHalwell/bessemer/blob/main/CHANGELOG.md) ·
