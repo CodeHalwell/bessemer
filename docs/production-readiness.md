@@ -43,7 +43,8 @@ batching/native coroutine path and its performance targets are not qualified.
 ## 9 December 2026: the 1.0.0 release
 
 Bessemer 1.0.0 is RC14 with the version, package metadata and documentation
-changed. `git diff v1.0.0rc14` shows no change under `src`, `crates` or
+changed, plus the paced health probes in the GIL-hold test from pull
+request 161, which change no shipped code. `git diff v1.0.0rc14` shows no change under `src`, `crates` or
 `python` other than `__version__`, and `Cargo.lock` differs only in the
 package's own version. The classifier moves to `Development Status :: 5 -
 Production/Stable`. The published benchmark figures were measured on the
@@ -92,7 +93,10 @@ the docs page and the OpenAPI document from the installed wheel. The sdist
 and wheel carry both licence files and `py.typed`, and the sdist excludes
 recorded qualification evidence. The wheel was built before the parity
 table, classifier list and this record were edited; none of those change
-the installed package's code. The release dry run, the manylinux, macOS and
+the installed package's code. After merging `main` at `3cdd9b8`, which
+brought pull request 161's test change, `tests/python/test_event_loop.py`
+and `tests/python/test_release_version.py` passed again against the same
+installed wheel, with the Ruff checks. The release dry run, the manylinux, macOS and
 Windows wheels, free-threaded Python, the container image and performance
 measurements are left to the pull request's CI.
 

@@ -12,7 +12,8 @@ package). Detailed test evidence for each candidate lives in
 ## [1.0.0] - 2026-12-09
 
 The first stable release. The runtime source is the same as 1.0.0rc14;
-this release changes the version, package metadata and documentation only.
+this release changes the version, package metadata, documentation and one
+test only.
 
 ### Stability
 
@@ -37,6 +38,14 @@ this release changes the version, package metadata and documentation only.
 - The README, deployment guide and container default version refer to 1.0.0.
   The published benchmark figures were measured on the RC14 wheels and are
   labelled as such.
+
+### Fixed
+
+- The native-health-during-GIL-hold test paces its probes instead of
+  opening thousands of loopback connections a second. On macOS a probe once
+  took 1.00 s, longer than the 0.91 s hold, which points to a one-second SYN
+  retransmit rather than a wait for the GIL. Failures now report how long the
+  slowest probe spent connecting.
 
 ## [1.0.0rc14] - 2026-12-08
 
