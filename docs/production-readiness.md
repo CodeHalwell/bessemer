@@ -40,6 +40,62 @@ Python application routes remain Tier 2. Native health, static documentation and
 native control rejections do not execute a Python handler. The specified Tier 1
 batching/native coroutine path and its performance targets are not qualified.
 
+## 9 December 2026: the 1.0.0 release
+
+Bessemer 1.0.0 is RC14 with the version, package metadata and documentation
+changed. `git diff v1.0.0rc14` shows no change under `src`, `crates` or
+`python` other than `__version__`, and `Cargo.lock` differs only in the
+package's own version. The classifier moves to `Development Status :: 5 -
+Production/Stable`. The published benchmark figures were measured on the
+RC14 wheels and were not repeated on 1.0.0 wheels.
+
+**Review before the bump.** `main` at `2c039d5` had no open issues or pull
+requests, and every check on that commit had passed, including the
+sanitizer, Miri, h2spec, container qualification and cross-platform jobs.
+The weekly soak last passed on 5 December at `d433f4b`, which precedes the
+RC14 dependency update. The review found these points:
+
+- `cargo audit` 0.22.2 reports no vulnerabilities in the lockfile. It warns
+  that serde, serde_core and serde_derive 1.0.229 were yanked on 8 December.
+  The maintainer recorded no reason. The linked upstream issue concerns
+  Cargo's fallback resolver choosing dependencies that need Rust 1.71 on
+  older toolchains, which does not affect a build that requires Rust 1.92.
+  The lockfile is left as RC14 tested it; serde 1.0.230 is a candidate for
+  the next patch release.
+- The FastAPI parity table listed `app.middleware("http")` as "Same" although
+  it wraps Python routes only (security assessment L-14). The table now says
+  so. The start-up warning L-14 also asked for is not implemented.
+- Security findings M-6 remainder, M-7 remainder and L-13 remain open as
+  recorded in the [security assessment](security-assessment.md).
+- The release guide still described PyPI's pending-publisher setup for a
+  project that did not exist. It now describes the existing publisher.
+- The CLI has no `--version` flag. Adding one is an additive change left for
+  a later 1.x release.
+
+The gates under [remaining release and specification gates](#remaining-release-and-specification-gates)
+are unchanged and stay open. In particular, the production-image soak
+recorded in [deployment](deployment.md) was stopped early on the 0.2.0a3
+image and has not been repeated, and no external audit or penetration test
+has been done.
+
+**Local validation.** The 1.0.0 wheel was built with maturin 1.16.0 and
+Rust 1.92.0 for CPython 3.13.18 and installed into a clean virtual
+environment with the CI optional runtimes (Pydantic, OpenTelemetry API
+1.45.2, Starlette 1.7.0, itsdangerous 2.2.0, AG-UI 1.0.0). It reported
+`1.0.0`. `BESSEMER_REQUIRE_NATIVE=1 BESSEMER_REQUIRE_REDIS=1
+BESSEMER_REQUIRE_AG_UI=1 ./scripts/check.sh` passed on Linux kernel
+`6.18.44`. The Rust suites passed 447 tests with 2 ignored. The Python suite
+ran 1,315 tests with 16 skipped, and the second Python suite ran 90 tests
+with 1 skipped. Ruff 0.17.6 lint and format checks passed. The README quick
+start served its documented reply, a `422` for an out-of-range quantity,
+the docs page and the OpenAPI document from the installed wheel. The sdist
+and wheel carry both licence files and `py.typed`, and the sdist excludes
+recorded qualification evidence. The wheel was built before the parity
+table, classifier list and this record were edited; none of those change
+the installed package's code. The release dry run, the manylinux, macOS and
+Windows wheels, free-threaded Python, the container image and performance
+measurements are left to the pull request's CI.
+
 ## 8 December 2026 RC14 dependency update
 
 Bessemer 1.0.0rc14 is RC13 plus the Dependabot updates from pull requests
