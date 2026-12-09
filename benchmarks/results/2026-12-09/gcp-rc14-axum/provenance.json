@@ -1,0 +1,793 @@
+{
+  "scored": {
+    "3.14.7": {
+      "python": "3.14.7",
+      "started_utc": "2026-12-09T11:18:31Z",
+      "settings": {
+        "rounds": 3,
+        "duration": 4,
+        "warmup": 1,
+        "connections": 64,
+        "route_connections": {
+          "echo-c16": 16,
+          "cpu-inline": 16,
+          "cpu-sync": 16,
+          "large-echo": 16,
+          "bytes": 16,
+          "models256-c16": 16
+        },
+        "client_cpus": null,
+        "configs": "1-core,4-core",
+        "frameworks": "bessemer-rc14,fastapi-standard,axum",
+        "routes": "json,items,echo,echo-c16,cpu-inline,cpu-sync,large-echo,bytes,models256,models256-c16,io",
+        "check_bodies": true,
+        "wait_all_workers": true,
+        "worker_census": false,
+        "large_echo_input": {
+          "bytes": 69403,
+          "sha256": "4bb4a57404b9fd07a74eaa6cc13e930a4f9b6bc965f252599f07a951c1185ffc"
+        }
+      },
+      "hardware": {
+        "server": {
+          "kernel": "7.0.0-1021-gcp",
+          "cpu_model": "Intel(R) Xeon(R) Platinum 8481C CPU @ 2.70GHz",
+          "cpus": 4
+        },
+        "client": {
+          "kernel": "7.0.0-1021-gcp",
+          "cpu_model": "AMD EPYC 7B12",
+          "cpus": 16
+        }
+      },
+      "oha": "oha 1.16.0",
+      "raw_sha256": "1dfbb8fe131fba6f50c830cbd9db68f26f3392e84e1da4d9c4375d65d2d533c1",
+      "source": {
+        "source_commit": "678e3184f6280eae287a5e19616f7747e9ef20f1",
+        "release_commits": {
+          "rc14": "eb49eae768d77301a23dc75da98790a84f128a7f"
+        },
+        "files": {
+          "benchmarks/compare/axum_app/Cargo.lock": "799be8003a94f1e8db336fb21e68479ed5eb378ccf0c71665f289fee4bd6eb87",
+          "benchmarks/compare/axum_app/Cargo.toml": "0442d248d378ddc9845cf4c932d09318bd99c6cd6ae59ed6660d6d0e4098dd24",
+          "benchmarks/compare/axum_app/src/main.rs": "87c3780b543365c9614fa09e84796f71da5b83c329089e9522bb0e6f41999752",
+          "benchmarks/compare/bessemer_app.py": "e67e76246863c5aa22c1a92d3febe506b6065503b30c4c758a95e5d6d4e1a299",
+          "benchmarks/compare/fastapi_app.py": "304217158f39212b78b253b2fbf45ea3a01a781f9447a8b09e6427734de2ed4d",
+          "benchmarks/compare/measurement.py": "398823bfe76dd74eb45a1fbfa9a33f0ac7d2186014bca0392efbdd1aa80bc2a0",
+          "benchmarks/compare/remote/bootstrap.sh": "912ca50d7244c62b9dfcad9757cef3338beb2f00114e2aead8e365cd5a4fd2e3",
+          "benchmarks/compare/remote/inspect_install.py": "b3f212101ed2aa8cb0b99099cea7d383be641392f17395845293f07135be3f11",
+          "benchmarks/compare/remote/run_two_machines.sh": "fb9a60bcd119e811581de74eae1e14522433d6627d1f2d1e7b3ce950a6437da2",
+          "benchmarks/compare/run_compare.py": "e34303a421509a8cb2d56f62b98cf83538727f7b3ee2423633325b80b1d7e7fd",
+          "benchmarks/compare/server_agent.py": "af20209cada2cab0ac4121050e82676e5739785b97db460c6124e1336b82cb22",
+          "benchmarks/compare/servers.py": "b40be41a51040ea55116e353bcaf582dc2db6f8bd19163743da8ae7f0f07161b",
+          "benchmarks/compare/summarise.py": "1ae1b8f2bbd6cb5bef633f7f4154ce52f3290ccc896a7e1b0979927326b96da9",
+          "benchmarks/compare/worker_census.py": "763111b3e3a5df05ef870d45d1a76b182c8d4cd0bd7e5a6b9bd3a04be58d27f9"
+        },
+        "bundle_sha256": "afcffb94dde329e6198bc12a93782c9ba968efc5aa27c35014707b2bffe2e433"
+      },
+      "builds": {
+        "rc14": {
+          "python_version": "3.14.7",
+          "free_threaded": false,
+          "gil_enabled": true,
+          "jit_enabled": false,
+          "versions": {
+            "pydantic": "2.14.4",
+            "pydantic-core": "2.50.5",
+            "annotated-types": "0.8.0",
+            "typing-extensions": "4.16.0",
+            "typing-inspection": "0.4.5",
+            "bessemer": "1.0.0rc14"
+          },
+          "wheel_filename": "bessemer-1.0.0rc14-cp314-cp314-manylinux_2_28_x86_64.whl",
+          "wheel_sha256": "326ed1ce7af59cb8ad1bb81d01b043459d58ab7157cd2663cfcc3eb7975d0e12",
+          "wheel_url": "https://files.pythonhosted.org/packages/f9/82/7733dcceb2a8e17b383c29373523c4cc4d0a0bebc5a01188f35c26a5f088/bessemer-1.0.0rc14-cp314-cp314-manylinux_2_28_x86_64.whl",
+          "native_sha256": "8989238d30ab3846c79749a6396d19c2e4e3a6a9e647f3ab6409036da416e86e",
+          "installed_packages": {
+            "pydantic": "2.14.4",
+            "pydantic-core": "2.50.5",
+            "annotated-types": "0.8.0",
+            "typing-extensions": "4.16.0",
+            "typing-inspection": "0.4.5",
+            "bessemer": "1.0.0rc14"
+          }
+        },
+        "fastapi": {
+          "python_version": "3.14.7",
+          "free_threaded": false,
+          "gil_enabled": true,
+          "jit_enabled": false,
+          "versions": {
+            "pydantic": "2.14.4",
+            "pydantic-core": "2.50.5",
+            "annotated-types": "0.8.0",
+            "typing-extensions": "4.16.0",
+            "typing-inspection": "0.4.5",
+            "fastapi": "0.165.0",
+            "starlette": "1.10.0",
+            "uvicorn": "0.55.0",
+            "uvloop": "0.23.0",
+            "httptools": "0.9.0"
+          },
+          "installed_packages": {
+            "pydantic": "2.14.4",
+            "pydantic-core": "2.50.5",
+            "annotated-types": "0.8.0",
+            "typing-extensions": "4.16.0",
+            "typing-inspection": "0.4.5",
+            "fastapi": "0.165.0",
+            "starlette": "1.10.0",
+            "uvicorn": "0.55.0",
+            "uvloop": "0.23.0",
+            "httptools": "0.9.0",
+            "annotated-doc": "0.0.7",
+            "anyio": "4.16.0",
+            "click": "8.5.1",
+            "h11": "0.16.0",
+            "idna": "3.20",
+            "opentelemetry-api": "1.45.2"
+          }
+        },
+        "axum": {
+          "axum_sha256": "884b1fb4357c9d8cf989d5702d9922a96654882f294386ea1e8b5c7db1c189ca",
+          "axum_lock_sha256": "799be8003a94f1e8db336fb21e68479ed5eb378ccf0c71665f289fee4bd6eb87",
+          "axum_manifest_sha256": "0442d248d378ddc9845cf4c932d09318bd99c6cd6ae59ed6660d6d0e4098dd24",
+          "axum_source_sha256": "87c3780b543365c9614fa09e84796f71da5b83c329089e9522bb0e6f41999752",
+          "axum_version": "0.8.9",
+          "tokio_version": "1.54.1",
+          "rustc": "rustc 1.92.0 (ded5c06cf 2025-12-08)"
+        }
+      },
+      "counts": {
+        "rc14": {
+          "qualified": 66,
+          "planned": 66,
+          "timed_counts_n": 66,
+          "timed_http_200": 15407866,
+          "timed_non_200": 0,
+          "timed_transport": 0,
+          "timed_failures": 0,
+          "timed_attempts": 15407866,
+          "warmup_counts_n": 66,
+          "warmup_http_200": 3800183,
+          "warmup_non_200": 0,
+          "warmup_transport": 0,
+          "warmup_failures": 0,
+          "warmup_attempts": 3800183,
+          "rps": 42738.762883184914,
+          "p99_ms": 1.6131745
+        },
+        "fastapi": {
+          "qualified": 66,
+          "planned": 66,
+          "timed_counts_n": 66,
+          "timed_http_200": 3220824,
+          "timed_non_200": 0,
+          "timed_transport": 0,
+          "timed_failures": 0,
+          "timed_attempts": 3220824,
+          "warmup_counts_n": 66,
+          "warmup_http_200": 782356,
+          "warmup_non_200": 0,
+          "warmup_transport": 0,
+          "warmup_failures": 0,
+          "warmup_attempts": 782356,
+          "rps": 8314.216450649084,
+          "p99_ms": 9.610179000000002
+        },
+        "axum": {
+          "qualified": 66,
+          "planned": 66,
+          "timed_counts_n": 66,
+          "timed_http_200": 14885004,
+          "timed_non_200": 0,
+          "timed_transport": 0,
+          "timed_failures": 0,
+          "timed_attempts": 14885004,
+          "warmup_counts_n": 66,
+          "warmup_http_200": 3662054,
+          "warmup_non_200": 0,
+          "warmup_transport": 0,
+          "warmup_failures": 0,
+          "warmup_attempts": 3662054,
+          "rps": 22382.20978606208,
+          "p99_ms": 2.125465
+        }
+      }
+    },
+    "3.14.7t": {
+      "python": "3.14.7t",
+      "started_utc": "2026-12-09T11:39:39Z",
+      "settings": {
+        "rounds": 3,
+        "duration": 4,
+        "warmup": 1,
+        "connections": 64,
+        "route_connections": {
+          "echo-c16": 16,
+          "cpu-inline": 16,
+          "cpu-sync": 16,
+          "large-echo": 16,
+          "bytes": 16,
+          "models256-c16": 16
+        },
+        "client_cpus": null,
+        "configs": "1-core,4-core",
+        "frameworks": "bessemer-rc14,fastapi-standard,axum",
+        "routes": "json,items,echo,echo-c16,cpu-inline,cpu-sync,large-echo,bytes,models256,models256-c16,io",
+        "check_bodies": true,
+        "wait_all_workers": true,
+        "worker_census": false,
+        "large_echo_input": {
+          "bytes": 69403,
+          "sha256": "4bb4a57404b9fd07a74eaa6cc13e930a4f9b6bc965f252599f07a951c1185ffc"
+        }
+      },
+      "hardware": {
+        "server": {
+          "kernel": "7.0.0-1021-gcp",
+          "cpu_model": "Intel(R) Xeon(R) Platinum 8481C CPU @ 2.70GHz",
+          "cpus": 4
+        },
+        "client": {
+          "kernel": "7.0.0-1021-gcp",
+          "cpu_model": "AMD EPYC 7B12",
+          "cpus": 16
+        }
+      },
+      "oha": "oha 1.16.0",
+      "raw_sha256": "0a41fb5c0921089f25b927447d7bd6499252507efc52ba8f02d9b79900aa51f9",
+      "source": {
+        "source_commit": "678e3184f6280eae287a5e19616f7747e9ef20f1",
+        "release_commits": {
+          "rc14": "eb49eae768d77301a23dc75da98790a84f128a7f"
+        },
+        "files": {
+          "benchmarks/compare/axum_app/Cargo.lock": "799be8003a94f1e8db336fb21e68479ed5eb378ccf0c71665f289fee4bd6eb87",
+          "benchmarks/compare/axum_app/Cargo.toml": "0442d248d378ddc9845cf4c932d09318bd99c6cd6ae59ed6660d6d0e4098dd24",
+          "benchmarks/compare/axum_app/src/main.rs": "87c3780b543365c9614fa09e84796f71da5b83c329089e9522bb0e6f41999752",
+          "benchmarks/compare/bessemer_app.py": "e67e76246863c5aa22c1a92d3febe506b6065503b30c4c758a95e5d6d4e1a299",
+          "benchmarks/compare/fastapi_app.py": "304217158f39212b78b253b2fbf45ea3a01a781f9447a8b09e6427734de2ed4d",
+          "benchmarks/compare/measurement.py": "398823bfe76dd74eb45a1fbfa9a33f0ac7d2186014bca0392efbdd1aa80bc2a0",
+          "benchmarks/compare/remote/bootstrap.sh": "912ca50d7244c62b9dfcad9757cef3338beb2f00114e2aead8e365cd5a4fd2e3",
+          "benchmarks/compare/remote/inspect_install.py": "b3f212101ed2aa8cb0b99099cea7d383be641392f17395845293f07135be3f11",
+          "benchmarks/compare/remote/run_two_machines.sh": "fb9a60bcd119e811581de74eae1e14522433d6627d1f2d1e7b3ce950a6437da2",
+          "benchmarks/compare/run_compare.py": "e34303a421509a8cb2d56f62b98cf83538727f7b3ee2423633325b80b1d7e7fd",
+          "benchmarks/compare/server_agent.py": "af20209cada2cab0ac4121050e82676e5739785b97db460c6124e1336b82cb22",
+          "benchmarks/compare/servers.py": "b40be41a51040ea55116e353bcaf582dc2db6f8bd19163743da8ae7f0f07161b",
+          "benchmarks/compare/summarise.py": "1ae1b8f2bbd6cb5bef633f7f4154ce52f3290ccc896a7e1b0979927326b96da9",
+          "benchmarks/compare/worker_census.py": "763111b3e3a5df05ef870d45d1a76b182c8d4cd0bd7e5a6b9bd3a04be58d27f9"
+        },
+        "bundle_sha256": "c480b2c5eaea6af2ec37ed066a23f3077d70684113bc233c59203580e5de993d"
+      },
+      "builds": {
+        "rc14": {
+          "python_version": "3.14.7",
+          "free_threaded": true,
+          "gil_enabled": false,
+          "jit_enabled": false,
+          "versions": {
+            "pydantic": "2.14.4",
+            "pydantic-core": "2.50.5",
+            "annotated-types": "0.8.0",
+            "typing-extensions": "4.16.0",
+            "typing-inspection": "0.4.5",
+            "bessemer": "1.0.0rc14"
+          },
+          "wheel_filename": "bessemer-1.0.0rc14-cp314-cp314t-manylinux_2_28_x86_64.whl",
+          "wheel_sha256": "31f33ab15365c85c9d3c79c91a0a8810a69613597ba947d2b0843c62508239cb",
+          "wheel_url": "https://files.pythonhosted.org/packages/a4/02/90a7e13d3d37c9ad1597fa43b98dd8cbf78f9532cd30fb43c67325df3574/bessemer-1.0.0rc14-cp314-cp314t-manylinux_2_28_x86_64.whl",
+          "native_sha256": "2bb187dd110600a93ef17c1dcae091f88670b41d405c56b970b5aa8b5be4d17f",
+          "installed_packages": {
+            "pydantic": "2.14.4",
+            "pydantic-core": "2.50.5",
+            "annotated-types": "0.8.0",
+            "typing-extensions": "4.16.0",
+            "typing-inspection": "0.4.5",
+            "bessemer": "1.0.0rc14"
+          }
+        },
+        "fastapi": {
+          "python_version": "3.14.7",
+          "free_threaded": true,
+          "gil_enabled": false,
+          "jit_enabled": false,
+          "versions": {
+            "pydantic": "2.14.4",
+            "pydantic-core": "2.50.5",
+            "annotated-types": "0.8.0",
+            "typing-extensions": "4.16.0",
+            "typing-inspection": "0.4.5",
+            "fastapi": "0.165.0",
+            "starlette": "1.10.0",
+            "uvicorn": "0.55.0",
+            "uvloop": "0.23.0",
+            "httptools": "0.9.0"
+          },
+          "installed_packages": {
+            "pydantic": "2.14.4",
+            "pydantic-core": "2.50.5",
+            "annotated-types": "0.8.0",
+            "typing-extensions": "4.16.0",
+            "typing-inspection": "0.4.5",
+            "fastapi": "0.165.0",
+            "starlette": "1.10.0",
+            "uvicorn": "0.55.0",
+            "uvloop": "0.23.0",
+            "httptools": "0.9.0",
+            "annotated-doc": "0.0.7",
+            "anyio": "4.16.0",
+            "click": "8.5.1",
+            "h11": "0.16.0",
+            "idna": "3.20",
+            "opentelemetry-api": "1.45.2"
+          }
+        },
+        "axum": {
+          "axum_sha256": "884b1fb4357c9d8cf989d5702d9922a96654882f294386ea1e8b5c7db1c189ca",
+          "axum_lock_sha256": "799be8003a94f1e8db336fb21e68479ed5eb378ccf0c71665f289fee4bd6eb87",
+          "axum_manifest_sha256": "0442d248d378ddc9845cf4c932d09318bd99c6cd6ae59ed6660d6d0e4098dd24",
+          "axum_source_sha256": "87c3780b543365c9614fa09e84796f71da5b83c329089e9522bb0e6f41999752",
+          "axum_version": "0.8.9",
+          "tokio_version": "1.54.1",
+          "rustc": "rustc 1.92.0 (ded5c06cf 2025-12-08)"
+        }
+      },
+      "counts": {
+        "rc14": {
+          "qualified": 66,
+          "planned": 66,
+          "timed_counts_n": 66,
+          "timed_http_200": 14645512,
+          "timed_non_200": 0,
+          "timed_transport": 0,
+          "timed_failures": 0,
+          "timed_attempts": 14645512,
+          "warmup_counts_n": 66,
+          "warmup_http_200": 3613576,
+          "warmup_non_200": 0,
+          "warmup_transport": 0,
+          "warmup_failures": 0,
+          "warmup_attempts": 3613576,
+          "rps": 39884.59908007139,
+          "p99_ms": 1.7829345
+        },
+        "fastapi": {
+          "qualified": 66,
+          "planned": 66,
+          "timed_counts_n": 66,
+          "timed_http_200": 2985791,
+          "timed_non_200": 0,
+          "timed_transport": 0,
+          "timed_failures": 0,
+          "timed_attempts": 2985791,
+          "warmup_counts_n": 66,
+          "warmup_http_200": 724057,
+          "warmup_non_200": 0,
+          "warmup_transport": 0,
+          "warmup_failures": 0,
+          "warmup_attempts": 724057,
+          "rps": 8042.015705577142,
+          "p99_ms": 11.672300500000002
+        },
+        "axum": {
+          "qualified": 66,
+          "planned": 66,
+          "timed_counts_n": 66,
+          "timed_http_200": 14693028,
+          "timed_non_200": 0,
+          "timed_transport": 0,
+          "timed_failures": 0,
+          "timed_attempts": 14693028,
+          "warmup_counts_n": 66,
+          "warmup_http_200": 3626323,
+          "warmup_non_200": 0,
+          "warmup_transport": 0,
+          "warmup_failures": 0,
+          "warmup_attempts": 3626323,
+          "rps": 22462.77318114019,
+          "p99_ms": 2.2586995
+        }
+      }
+    }
+  },
+  "smoke": {
+    "3.14.7": {
+      "python": "3.14.7",
+      "started_utc": "2026-12-09T11:12:52Z",
+      "settings": {
+        "rounds": 1,
+        "duration": 1,
+        "warmup": 1,
+        "connections": 4,
+        "route_connections": {},
+        "client_cpus": null,
+        "configs": "4-core",
+        "frameworks": "bessemer-rc14,fastapi-standard,axum",
+        "routes": "json,items,echo,echo-c16,cpu-inline,cpu-sync,large-echo,bytes,models256,models256-c16,io",
+        "check_bodies": true,
+        "wait_all_workers": true,
+        "worker_census": false,
+        "large_echo_input": {
+          "bytes": 69403,
+          "sha256": "4bb4a57404b9fd07a74eaa6cc13e930a4f9b6bc965f252599f07a951c1185ffc"
+        }
+      },
+      "hardware": {
+        "server": {
+          "kernel": "7.0.0-1021-gcp",
+          "cpu_model": "Intel(R) Xeon(R) Platinum 8481C CPU @ 2.70GHz",
+          "cpus": 4
+        },
+        "client": {
+          "kernel": "7.0.0-1021-gcp",
+          "cpu_model": "AMD EPYC 7B12",
+          "cpus": 16
+        }
+      },
+      "oha": "oha 1.16.0",
+      "raw_sha256": "7907f4cc9286f9820dd3e867a70704aebd1ea2b430ff3e4c58ea545fe8c2b02e",
+      "source": {
+        "source_commit": "678e3184f6280eae287a5e19616f7747e9ef20f1",
+        "release_commits": {
+          "rc14": "eb49eae768d77301a23dc75da98790a84f128a7f"
+        },
+        "files": {
+          "benchmarks/compare/axum_app/Cargo.lock": "799be8003a94f1e8db336fb21e68479ed5eb378ccf0c71665f289fee4bd6eb87",
+          "benchmarks/compare/axum_app/Cargo.toml": "0442d248d378ddc9845cf4c932d09318bd99c6cd6ae59ed6660d6d0e4098dd24",
+          "benchmarks/compare/axum_app/src/main.rs": "87c3780b543365c9614fa09e84796f71da5b83c329089e9522bb0e6f41999752",
+          "benchmarks/compare/bessemer_app.py": "e67e76246863c5aa22c1a92d3febe506b6065503b30c4c758a95e5d6d4e1a299",
+          "benchmarks/compare/fastapi_app.py": "304217158f39212b78b253b2fbf45ea3a01a781f9447a8b09e6427734de2ed4d",
+          "benchmarks/compare/measurement.py": "398823bfe76dd74eb45a1fbfa9a33f0ac7d2186014bca0392efbdd1aa80bc2a0",
+          "benchmarks/compare/remote/bootstrap.sh": "912ca50d7244c62b9dfcad9757cef3338beb2f00114e2aead8e365cd5a4fd2e3",
+          "benchmarks/compare/remote/inspect_install.py": "b3f212101ed2aa8cb0b99099cea7d383be641392f17395845293f07135be3f11",
+          "benchmarks/compare/remote/run_two_machines.sh": "fb9a60bcd119e811581de74eae1e14522433d6627d1f2d1e7b3ce950a6437da2",
+          "benchmarks/compare/run_compare.py": "e34303a421509a8cb2d56f62b98cf83538727f7b3ee2423633325b80b1d7e7fd",
+          "benchmarks/compare/server_agent.py": "af20209cada2cab0ac4121050e82676e5739785b97db460c6124e1336b82cb22",
+          "benchmarks/compare/servers.py": "b40be41a51040ea55116e353bcaf582dc2db6f8bd19163743da8ae7f0f07161b",
+          "benchmarks/compare/summarise.py": "1ae1b8f2bbd6cb5bef633f7f4154ce52f3290ccc896a7e1b0979927326b96da9",
+          "benchmarks/compare/worker_census.py": "763111b3e3a5df05ef870d45d1a76b182c8d4cd0bd7e5a6b9bd3a04be58d27f9"
+        },
+        "bundle_sha256": "dbf4c688933a05af76b266e37019bcd43aab9e864b8ac6085be85d1ed5bbe93a"
+      },
+      "builds": {
+        "rc14": {
+          "python_version": "3.14.7",
+          "free_threaded": false,
+          "gil_enabled": true,
+          "jit_enabled": false,
+          "versions": {
+            "pydantic": "2.14.4",
+            "pydantic-core": "2.50.5",
+            "annotated-types": "0.8.0",
+            "typing-extensions": "4.16.0",
+            "typing-inspection": "0.4.5",
+            "bessemer": "1.0.0rc14"
+          },
+          "wheel_filename": "bessemer-1.0.0rc14-cp314-cp314-manylinux_2_28_x86_64.whl",
+          "wheel_sha256": "326ed1ce7af59cb8ad1bb81d01b043459d58ab7157cd2663cfcc3eb7975d0e12",
+          "wheel_url": "https://files.pythonhosted.org/packages/f9/82/7733dcceb2a8e17b383c29373523c4cc4d0a0bebc5a01188f35c26a5f088/bessemer-1.0.0rc14-cp314-cp314-manylinux_2_28_x86_64.whl",
+          "native_sha256": "8989238d30ab3846c79749a6396d19c2e4e3a6a9e647f3ab6409036da416e86e",
+          "installed_packages": {
+            "pydantic": "2.14.4",
+            "pydantic-core": "2.50.5",
+            "annotated-types": "0.8.0",
+            "typing-extensions": "4.16.0",
+            "typing-inspection": "0.4.5",
+            "bessemer": "1.0.0rc14"
+          }
+        },
+        "fastapi": {
+          "python_version": "3.14.7",
+          "free_threaded": false,
+          "gil_enabled": true,
+          "jit_enabled": false,
+          "versions": {
+            "pydantic": "2.14.4",
+            "pydantic-core": "2.50.5",
+            "annotated-types": "0.8.0",
+            "typing-extensions": "4.16.0",
+            "typing-inspection": "0.4.5",
+            "fastapi": "0.165.0",
+            "starlette": "1.10.0",
+            "uvicorn": "0.55.0",
+            "uvloop": "0.23.0",
+            "httptools": "0.9.0"
+          },
+          "installed_packages": {
+            "pydantic": "2.14.4",
+            "pydantic-core": "2.50.5",
+            "annotated-types": "0.8.0",
+            "typing-extensions": "4.16.0",
+            "typing-inspection": "0.4.5",
+            "fastapi": "0.165.0",
+            "starlette": "1.10.0",
+            "uvicorn": "0.55.0",
+            "uvloop": "0.23.0",
+            "httptools": "0.9.0",
+            "annotated-doc": "0.0.7",
+            "anyio": "4.16.0",
+            "click": "8.5.1",
+            "h11": "0.16.0",
+            "idna": "3.20",
+            "opentelemetry-api": "1.45.2"
+          }
+        },
+        "axum": {
+          "axum_sha256": "884b1fb4357c9d8cf989d5702d9922a96654882f294386ea1e8b5c7db1c189ca",
+          "axum_lock_sha256": "799be8003a94f1e8db336fb21e68479ed5eb378ccf0c71665f289fee4bd6eb87",
+          "axum_manifest_sha256": "0442d248d378ddc9845cf4c932d09318bd99c6cd6ae59ed6660d6d0e4098dd24",
+          "axum_source_sha256": "87c3780b543365c9614fa09e84796f71da5b83c329089e9522bb0e6f41999752",
+          "axum_version": "0.8.9",
+          "tokio_version": "1.54.1",
+          "rustc": "rustc 1.92.0 (ded5c06cf 2025-12-08)"
+        }
+      },
+      "counts": {
+        "rc14": {
+          "qualified": 11,
+          "planned": 11,
+          "timed_counts_n": 11,
+          "timed_http_200": 106207,
+          "timed_non_200": 0,
+          "timed_transport": 0,
+          "timed_failures": 0,
+          "timed_attempts": 106207,
+          "warmup_counts_n": 11,
+          "warmup_http_200": 107165,
+          "warmup_non_200": 0,
+          "warmup_transport": 0,
+          "warmup_failures": 0,
+          "warmup_attempts": 107165,
+          "rps": 12430.012639116401,
+          "p99_ms": 0.542408
+        },
+        "fastapi": {
+          "qualified": 11,
+          "planned": 11,
+          "timed_counts_n": 11,
+          "timed_http_200": 67251,
+          "timed_non_200": 0,
+          "timed_transport": 0,
+          "timed_failures": 0,
+          "timed_attempts": 67251,
+          "warmup_counts_n": 11,
+          "warmup_http_200": 65053,
+          "warmup_non_200": 0,
+          "warmup_transport": 0,
+          "warmup_failures": 0,
+          "warmup_attempts": 65053,
+          "rps": 6773.183970249747,
+          "p99_ms": 0.754871
+        },
+        "axum": {
+          "qualified": 11,
+          "planned": 11,
+          "timed_counts_n": 11,
+          "timed_http_200": 110036,
+          "timed_non_200": 0,
+          "timed_transport": 0,
+          "timed_failures": 0,
+          "timed_attempts": 110036,
+          "warmup_counts_n": 11,
+          "warmup_http_200": 105787,
+          "warmup_non_200": 0,
+          "warmup_transport": 0,
+          "warmup_failures": 0,
+          "warmup_attempts": 105787,
+          "rps": 11378.384170366371,
+          "p99_ms": 0.529821
+        }
+      }
+    },
+    "3.14.7t": {
+      "python": "3.14.7t",
+      "started_utc": "2026-12-09T11:15:46Z",
+      "settings": {
+        "rounds": 1,
+        "duration": 1,
+        "warmup": 1,
+        "connections": 4,
+        "route_connections": {},
+        "client_cpus": null,
+        "configs": "4-core",
+        "frameworks": "bessemer-rc14,fastapi-standard,axum",
+        "routes": "json,items,echo,echo-c16,cpu-inline,cpu-sync,large-echo,bytes,models256,models256-c16,io",
+        "check_bodies": true,
+        "wait_all_workers": true,
+        "worker_census": false,
+        "large_echo_input": {
+          "bytes": 69403,
+          "sha256": "4bb4a57404b9fd07a74eaa6cc13e930a4f9b6bc965f252599f07a951c1185ffc"
+        }
+      },
+      "hardware": {
+        "server": {
+          "kernel": "7.0.0-1021-gcp",
+          "cpu_model": "Intel(R) Xeon(R) Platinum 8481C CPU @ 2.70GHz",
+          "cpus": 4
+        },
+        "client": {
+          "kernel": "7.0.0-1021-gcp",
+          "cpu_model": "AMD EPYC 7B12",
+          "cpus": 16
+        }
+      },
+      "oha": "oha 1.16.0",
+      "raw_sha256": "e4faafa58722224313bc957b0cb80c737ef0e8fbe909e444105da338554bce29",
+      "source": {
+        "source_commit": "678e3184f6280eae287a5e19616f7747e9ef20f1",
+        "release_commits": {
+          "rc14": "eb49eae768d77301a23dc75da98790a84f128a7f"
+        },
+        "files": {
+          "benchmarks/compare/axum_app/Cargo.lock": "799be8003a94f1e8db336fb21e68479ed5eb378ccf0c71665f289fee4bd6eb87",
+          "benchmarks/compare/axum_app/Cargo.toml": "0442d248d378ddc9845cf4c932d09318bd99c6cd6ae59ed6660d6d0e4098dd24",
+          "benchmarks/compare/axum_app/src/main.rs": "87c3780b543365c9614fa09e84796f71da5b83c329089e9522bb0e6f41999752",
+          "benchmarks/compare/bessemer_app.py": "e67e76246863c5aa22c1a92d3febe506b6065503b30c4c758a95e5d6d4e1a299",
+          "benchmarks/compare/fastapi_app.py": "304217158f39212b78b253b2fbf45ea3a01a781f9447a8b09e6427734de2ed4d",
+          "benchmarks/compare/measurement.py": "398823bfe76dd74eb45a1fbfa9a33f0ac7d2186014bca0392efbdd1aa80bc2a0",
+          "benchmarks/compare/remote/bootstrap.sh": "912ca50d7244c62b9dfcad9757cef3338beb2f00114e2aead8e365cd5a4fd2e3",
+          "benchmarks/compare/remote/inspect_install.py": "b3f212101ed2aa8cb0b99099cea7d383be641392f17395845293f07135be3f11",
+          "benchmarks/compare/remote/run_two_machines.sh": "fb9a60bcd119e811581de74eae1e14522433d6627d1f2d1e7b3ce950a6437da2",
+          "benchmarks/compare/run_compare.py": "e34303a421509a8cb2d56f62b98cf83538727f7b3ee2423633325b80b1d7e7fd",
+          "benchmarks/compare/server_agent.py": "af20209cada2cab0ac4121050e82676e5739785b97db460c6124e1336b82cb22",
+          "benchmarks/compare/servers.py": "b40be41a51040ea55116e353bcaf582dc2db6f8bd19163743da8ae7f0f07161b",
+          "benchmarks/compare/summarise.py": "1ae1b8f2bbd6cb5bef633f7f4154ce52f3290ccc896a7e1b0979927326b96da9",
+          "benchmarks/compare/worker_census.py": "763111b3e3a5df05ef870d45d1a76b182c8d4cd0bd7e5a6b9bd3a04be58d27f9"
+        },
+        "bundle_sha256": "e8458db3b94f5d0bd36fd04a0e867e041d1874c4f7e316b0a398e8f9eb32114b"
+      },
+      "builds": {
+        "rc14": {
+          "python_version": "3.14.7",
+          "free_threaded": true,
+          "gil_enabled": false,
+          "jit_enabled": false,
+          "versions": {
+            "pydantic": "2.14.4",
+            "pydantic-core": "2.50.5",
+            "annotated-types": "0.8.0",
+            "typing-extensions": "4.16.0",
+            "typing-inspection": "0.4.5",
+            "bessemer": "1.0.0rc14"
+          },
+          "wheel_filename": "bessemer-1.0.0rc14-cp314-cp314t-manylinux_2_28_x86_64.whl",
+          "wheel_sha256": "31f33ab15365c85c9d3c79c91a0a8810a69613597ba947d2b0843c62508239cb",
+          "wheel_url": "https://files.pythonhosted.org/packages/a4/02/90a7e13d3d37c9ad1597fa43b98dd8cbf78f9532cd30fb43c67325df3574/bessemer-1.0.0rc14-cp314-cp314t-manylinux_2_28_x86_64.whl",
+          "native_sha256": "2bb187dd110600a93ef17c1dcae091f88670b41d405c56b970b5aa8b5be4d17f",
+          "installed_packages": {
+            "pydantic": "2.14.4",
+            "pydantic-core": "2.50.5",
+            "annotated-types": "0.8.0",
+            "typing-extensions": "4.16.0",
+            "typing-inspection": "0.4.5",
+            "bessemer": "1.0.0rc14"
+          }
+        },
+        "fastapi": {
+          "python_version": "3.14.7",
+          "free_threaded": true,
+          "gil_enabled": false,
+          "jit_enabled": false,
+          "versions": {
+            "pydantic": "2.14.4",
+            "pydantic-core": "2.50.5",
+            "annotated-types": "0.8.0",
+            "typing-extensions": "4.16.0",
+            "typing-inspection": "0.4.5",
+            "fastapi": "0.165.0",
+            "starlette": "1.10.0",
+            "uvicorn": "0.55.0",
+            "uvloop": "0.23.0",
+            "httptools": "0.9.0"
+          },
+          "installed_packages": {
+            "pydantic": "2.14.4",
+            "pydantic-core": "2.50.5",
+            "annotated-types": "0.8.0",
+            "typing-extensions": "4.16.0",
+            "typing-inspection": "0.4.5",
+            "fastapi": "0.165.0",
+            "starlette": "1.10.0",
+            "uvicorn": "0.55.0",
+            "uvloop": "0.23.0",
+            "httptools": "0.9.0",
+            "annotated-doc": "0.0.7",
+            "anyio": "4.16.0",
+            "click": "8.5.1",
+            "h11": "0.16.0",
+            "idna": "3.20",
+            "opentelemetry-api": "1.45.2"
+          }
+        },
+        "axum": {
+          "axum_sha256": "884b1fb4357c9d8cf989d5702d9922a96654882f294386ea1e8b5c7db1c189ca",
+          "axum_lock_sha256": "799be8003a94f1e8db336fb21e68479ed5eb378ccf0c71665f289fee4bd6eb87",
+          "axum_manifest_sha256": "0442d248d378ddc9845cf4c932d09318bd99c6cd6ae59ed6660d6d0e4098dd24",
+          "axum_source_sha256": "87c3780b543365c9614fa09e84796f71da5b83c329089e9522bb0e6f41999752",
+          "axum_version": "0.8.9",
+          "tokio_version": "1.54.1",
+          "rustc": "rustc 1.92.0 (ded5c06cf 2025-12-08)"
+        }
+      },
+      "counts": {
+        "rc14": {
+          "qualified": 11,
+          "planned": 11,
+          "timed_counts_n": 11,
+          "timed_http_200": 94120,
+          "timed_non_200": 0,
+          "timed_transport": 0,
+          "timed_failures": 0,
+          "timed_attempts": 94120,
+          "warmup_counts_n": 11,
+          "warmup_http_200": 92079,
+          "warmup_non_200": 0,
+          "warmup_transport": 0,
+          "warmup_failures": 0,
+          "warmup_attempts": 92079,
+          "rps": 11437.102467210545,
+          "p99_ms": 0.511989
+        },
+        "fastapi": {
+          "qualified": 11,
+          "planned": 11,
+          "timed_counts_n": 11,
+          "timed_http_200": 61008,
+          "timed_non_200": 0,
+          "timed_transport": 0,
+          "timed_failures": 0,
+          "timed_attempts": 61008,
+          "warmup_counts_n": 11,
+          "warmup_http_200": 59508,
+          "warmup_non_200": 0,
+          "warmup_transport": 0,
+          "warmup_failures": 0,
+          "warmup_attempts": 59508,
+          "rps": 5245.5953543170135,
+          "p99_ms": 0.9346899999999999
+        },
+        "axum": {
+          "qualified": 11,
+          "planned": 11,
+          "timed_counts_n": 11,
+          "timed_http_200": 105058,
+          "timed_non_200": 0,
+          "timed_transport": 0,
+          "timed_failures": 0,
+          "timed_attempts": 105058,
+          "warmup_counts_n": 11,
+          "warmup_http_200": 102934,
+          "warmup_non_200": 0,
+          "warmup_transport": 0,
+          "warmup_failures": 0,
+          "warmup_attempts": 102934,
+          "rps": 10451.419611202937,
+          "p99_ms": 0.5200600000000001
+        }
+      }
+    }
+  },
+  "teardown": {
+    "zone": "us-central1-a",
+    "verified_at_utc": "2026-12-09T12:03:33+00:00",
+    "resources_remaining": {
+      "instances": 0,
+      "disks": 0,
+      "firewall-rules": 0,
+      "networks subnets": 0,
+      "networks": 0
+    },
+    "machine_shapes": {
+      "server": {
+        "machine_type": "c3-standard-8",
+        "threads_per_core": 1
+      },
+      "client": {
+        "machine_type": "e2-highcpu-16",
+        "threads_per_core": null
+      }
+    }
+  }
+}
