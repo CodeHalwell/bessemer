@@ -1382,7 +1382,7 @@ def hold(n: int):
         serving, and records ``(connect, total)`` seconds. Probes are paced:
         back to back they open thousands of loopback connections a second,
         each leaving a client TIME_WAIT. macOS has 16,384 ephemeral ports and
-        retransmits a lost SYN after one second, so a probe there once took
+        retransmits a lost SYN after one second. A probe there once took
         1.00 s during a 0.91 s hold, longer than any wait for the GIL.
         """
         held: list[float] = []
