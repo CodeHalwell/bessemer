@@ -5,7 +5,7 @@ The original user-supplied requirements are in `docs/technical-specification.md`
 The November 2026 recovery and production-foundation work is recorded in Git;
 do not depend on a previous conversation being available.
 
-The current runtime is a 1.0 release candidate compatibility implementation with a POSIX
+The current runtime is the 1.0 compatibility implementation with a POSIX
 process supervisor and a qualified Linux worker-lifecycle path.
 The supplied container uses Tini above Bessemer so adopted application
 descendants are reaped; the Bessemer supervisor owns its tracked worker leaders.

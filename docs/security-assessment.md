@@ -28,7 +28,7 @@ the probe that first reproduced it
 | L-11 | Fixed | An extended CONNECT to anything but a WebSocket route is answered `400` before a handler runs; controls answer first. |
 | L-12 | Fixed | With a client CA there is no session cache and no tickets, so every connection verifies its certificate. After expiry both a full and a would-be resumed handshake fail. |
 | L-13 | Open | Inputs are still validated before dependencies run. |
-| L-14 | Open | The parity table and the missing start-up warning are unchanged. |
+| L-14 | Open | The parity table was corrected for 1.0.0 (9 December). The start-up warning is still missing. |
 | L-15 | Fixed | A spooled request's file parts share its one descriptor: 1,021 became 22 for the probe that held 1,000. |
 | L-16 | Fixed | Urlencoded fields are counted in one scan that stops at the limit, before anything is decoded. |
 | L-17 | Fixed | The native encoders refuse a string with a lone surrogate before the conversion that could reach the codec error registry; the two reproductions no longer crash on 3.13. A response dict that changes size while converted is a `500`, not a panic that stopped the worker's loop. |

@@ -113,7 +113,7 @@ dependencies = [
 
 [[package]]
 name = "bessemer-m0"
-version = "1.0.0-rc.14"
+version = "1.0.0"
 dependencies = [
  "axum",
  "bessemer-codec",

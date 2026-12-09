@@ -10,8 +10,8 @@ publishes to PyPI, then verifies the tag before attaching the GitHub release. Pu
 1. **Two-factor authentication** on the PyPI account, which PyPI requires
    before publishing.
 2. **PyPI Trusted Publisher.** At
-   <https://pypi.org/manage/account/publishing/>, add a *pending* publisher.
-   A pending publisher is needed because the project does not exist yet:
+   <https://pypi.org/manage/project/bessemer/settings/publishing/>, the
+   project's publisher is:
    - PyPI project name: `bessemer`
    - Owner: `CodeHalwell`
    - Repository: `bessemer`
@@ -19,8 +19,8 @@ publishes to PyPI, then verifies the tag before attaching the GitHub release. Pu
    - Environment: `pypi`
 
    No API token is needed. The workflow authenticates with a short-lived
-   OIDC token, and PyPI turns the pending publisher into a normal one on the
-   first upload.
+   OIDC token. This was registered as a pending publisher before the first
+   upload and has published every release since.
 3. **GitHub `pypi` environment.** Under Settings, Environments, create an
    environment named `pypi`. Add yourself as a required reviewer and limit
    deployment to the `main` branch and to tags matching `v*`. Both are needed:
@@ -81,7 +81,9 @@ There is no tag to push. A hand-pushed tag is only needed to release a commit
 that is not the tip of `main`; push it before the version reaches `main`, and
 the `main` run then finds the tag and builds nothing.
 
-Versions with an `a`, `b` or `rc` suffix are marked as pre-releases.
+Versions with an `a`, `b` or `rc` suffix are marked as pre-releases. A
+version without one becomes the repository's latest release, and `pip`
+installs it without `--pre` or an exact pin.
 
 Wheels are built for Linux x86_64 (manylinux 2.28; CPython 3.12, 3.13, 3.14
 and 3.14t), macOS arm64 and x86_64, and Windows x86_64 (CPython 3.12 and 3.13).

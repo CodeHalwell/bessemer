@@ -1,9 +1,10 @@
 # Production readiness — tested checkpoints
 
-Bessemer now has a bounded application runtime and process supervisor. It is a
-1.0 release candidate for its frozen public API (see [1.0 release scope](#10-release-scope)):
-the original specification is broader than this implementation, and formal
-performance acceptance is still open.
+Bessemer now has a bounded application runtime and process supervisor.
+Bessemer 1.0.0 is the stable release of its frozen public API (see
+[1.0 release scope](#10-release-scope)). The original specification is
+broader than this implementation, and formal performance acceptance is
+still open.
 
 The six-hour engineering push started on 4 November 2026 at 09:48 UTC. This
 record tracks tested checkpoints rather than treating newly written code as
@@ -4998,7 +4999,9 @@ covered. After the `auto` change the Rust loop is the default on Linux and
 macOS with one loop per worker (`event_loop="asyncio"` opts out); io_uring
 remains opt-in. The 1.0 line is defined as that API freeze on the qualified
 Linux x86_64 runtime (CPython 3.12, 3.13, 3.14 and free-threaded 3.14t), released
-by merging a version bump ([release process](releasing.md)). It does not claim that
+by merging a version bump ([release process](releasing.md)). `1.0.0` is the
+first stable release of that line, built from the RC14 runtime source
+([release record](#9-december-2026-the-100-release)). It does not claim that
 the gates below are closed.
 
 The release workflow covers gate 2's clean remote CI on the exact tagged
