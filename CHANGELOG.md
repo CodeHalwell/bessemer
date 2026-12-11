@@ -9,6 +9,11 @@ package). Detailed test evidence for each candidate lives in
 
 ## [Unreleased]
 
+## [1.0.1] - 2026-12-11
+
+This patch improves delivery of HTTP responses and cleanup of request
+resources under load. The 1.x public API is unchanged.
+
 ### Fixed
 
 - HTTP/1 writers flush pending TLS data before reporting delivery. Declined
