@@ -30,8 +30,8 @@ under `if __name__ == "__main__":`, because each worker imports the script
 again; [process supervision](supervision.md#from-a-script) has the details.
 
 For synchronous CPU work inside an async handler, use `await app.run_cpu(...)`.
-The worker owns a bounded process pool on GIL builds or thread pool on an
-actually GIL-disabled interpreter. [CPU offload](cpu-and-gpu.md) covers custom
+By default the worker owns a bounded process pool on all interpreters,
+including free-threaded Python. A thread pool is opt-in. [CPU offload](cpu-and-gpu.md) covers custom
 executors, queue limits, timeout cleanup and synchronous handler thread sizing.
 
 A child process that dies (killed for memory, a crash in native code) breaks
@@ -168,12 +168,19 @@ Native route/settings exports are also copied. Application state remains mutable
 and worker local. Share durable or cross-worker state through an external system.
 
 Async handlers, dependencies and lifespan run on one persistent asyncio loop per
-worker. Sync handlers/dependencies share a bounded pool. The automatic GIL
-limit starts at eight, with CPU-gated growth to sixteen on Linux/macOS;
-explicit `sync_workers` fixes the ceiling. They must not call non-thread-safe
-asyncio resources. Do not block the asyncio loop with synchronous network,
-database or CPU work. Running sync work cannot be
-forcibly cancelled safely by Python.
+worker. Sync handlers and dependencies share a bounded pool. On GIL builds
+the automatic limit starts at eight and can grow to sixteen on Linux and
+macOS when the CPU has spare capacity. An explicit `sync_workers` fixes the
+ceiling. Synchronous generator dependencies release their resources on a
+separate pool so cleanup can proceed even when all handler threads are
+waiting for those resources. Each worker starts cleanup threads on demand,
+up to the smaller of eight and the initial handler thread limit. Acquisition
+and cleanup can run on different threads. Use bounded resource waits and
+avoid thread-affine resources in these dependencies.
+
+Sync work must not call non-thread-safe asyncio resources. Do not block the
+asyncio loop with synchronous network, database or CPU work. Python cannot
+safely force running sync work to stop.
 
 ### Free-threaded Python
 
@@ -199,8 +206,11 @@ some functions and several times slower for others. Pass
 `App(executor=ThreadPoolExecutor())` for work you have measured in threads;
 [threads or processes](cpu-and-gpu.md#threads-or-processes) has the numbers.
 
-With `loops` above 1, lifespan, application-scoped dependencies and WebSocket
-sessions stay on the first loop, while HTTP handlers run on any loop. Do not
+With `loops` above 1, lifespan and application-scoped dependencies stay on
+the first loop. HTTP handlers and stateless WebSocket sessions can run on
+other loops. WebSocket sessions stay on the first loop when they depend on
+application state or application-scoped dependencies, or use an app with
+a lifespan. Do not
 hand handlers objects bound to one event loop, such as an `asyncio.Lock`
 created in lifespan or a client session or connection pool that remembers its
 loop; create those per loop or use thread-safe equivalents. A stalled loop
@@ -659,6 +669,11 @@ depends on the response:
   body (see [streaming](#streaming-responses-and-server-sent-events)). With
   background tasks queued as well, cleanup follows them after the whole body
   has been delivered, and a failure is only logged.
+
+When HTTP middleware successfully replaces a stream, Bessemer closes the
+unused iterator and treats the replacement as a normal response. Any
+queued tasks run after delivery of the replacement, before dependency
+cleanup. Without queued tasks, cleanup runs when the iterator closes.
 
 When the handler raises, cleanup runs first and is given the exception,
 whatever answers the error afterwards. The request keeps its capacity slot

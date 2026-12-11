@@ -303,7 +303,7 @@ class DiscardedStreamCancellationTests(unittest.IsolatedAsyncioTestCase):
         class Stream:
             _context = contextvars.copy_context()
 
-            async def _close(self):
+            async def _close(self, *, replaced=False):
                 await asyncio.sleep(0.05)
                 closed.append(True)
 
@@ -330,9 +330,9 @@ class DiscardedStreamCancellationTests(unittest.IsolatedAsyncioTestCase):
             class Stream:
                 _context = contextvars.copy_context()
 
-                async def _close(self):
+                async def _close(self, *, replaced=False):
                     await asyncio.sleep(0.05)
-                    closed.append(name)
+                    closed.append((name, replaced))
 
             class Called:
                 _kind = "stream"
@@ -348,7 +348,7 @@ class DiscardedStreamCancellationTests(unittest.IsolatedAsyncioTestCase):
         task.cancel()
         with self.assertRaises(asyncio.CancelledError):
             await task
-        self.assertEqual(closed, ["first", "second"])
+        self.assertEqual(closed, [("first", True), ("second", False)])
 
 
 class MiddlewareDeclarationTests(unittest.TestCase):

@@ -89,11 +89,15 @@ pub(crate) struct Compression {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) struct FilePreview {
+pub(crate) struct Preview {
     min_size: u64,
 }
 
-impl FilePreview {
+impl Preview {
+    pub(crate) fn needs_body(self, headers: &HeaderMap, length: usize) -> bool {
+        (self.min_size..=BUFFER_LIMIT).contains(&(length as u64)) && compressible_headers(headers)
+    }
+
     pub(crate) fn needs_probe(self, response: &Response, length: u64, head: bool) -> bool {
         if !(self.min_size..=BUFFER_LIMIT).contains(&length) {
             return false;
@@ -182,8 +186,8 @@ impl Compression {
         }
     }
 
-    pub(crate) fn file_preview(&self, coding: Option<Coding>) -> Option<FilePreview> {
-        coding.map(|_| FilePreview {
+    pub(crate) fn preview(&self, coding: Option<Coding>) -> Option<Preview> {
+        coding.map(|_| Preview {
             min_size: self.min_size.max(1),
         })
     }
@@ -217,10 +221,10 @@ impl Compression {
     /// Only a response with a [`Representation`], which the file layer adds,
     /// is changed: nothing is known of the `200` behind an application's own
     /// `304` or `206`.
-    pub(crate) async fn complete(
+    pub(crate) async fn complete<'a>(
         &self,
         coding: Option<Coding>,
-        if_none_match: Option<&HeaderValue>,
+        if_none_match: impl IntoIterator<Item = &'a HeaderValue>,
         mut response: Response,
         budget: &ByteBudget,
     ) -> Response {
@@ -239,7 +243,8 @@ impl Compression {
         }
         if let Some(reselect) = representation.reselect.take()
             && response.status() == StatusCode::NOT_MODIFIED
-            && !lists_sent_tag(if_none_match, response.headers().get(header::ETAG), weak)
+            && let Some(etag) = response.headers().get(header::ETAG)
+            && !crate::static_files::lists_tag(if_none_match, etag, Some(weak))
         {
             let Some(again) = reselect.run(weak).await else {
                 return crate::error(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error");
@@ -280,12 +285,30 @@ impl Compression {
         response
     }
 
-    pub(crate) async fn prepare_file_head(
+    /// Use the same bounded compression decision as GET when the body is
+    /// available. Files have their own probe, and streams are never pulled.
+    pub(crate) async fn prepare_encoded_head(
         &self,
         coding: Coding,
         mut response: Response,
         budget: &ByteBudget,
     ) -> (Response, bool) {
+        if response.extensions().get::<FileProbe>().is_none() {
+            if response
+                .body()
+                .size_hint()
+                .exact()
+                .is_some_and(|size| size > 0)
+                && response.extensions().get::<Unreserved>().is_none()
+                && compressible(&response)
+            {
+                let response = self.apply(Some(coding), response, budget).await;
+                let encoded = response.headers().contains_key(header::CONTENT_ENCODING);
+                return (response, encoded);
+            }
+            let omit = self.prepare_head(Some(coding), &mut response);
+            return (response, omit);
+        }
         match probe_file(coding, &mut response, budget).await {
             Ok(encoded) => {
                 let omit = self.prepare_head(encoded.then_some(coding), &mut response);
@@ -312,7 +335,8 @@ impl Compression {
         let length = response
             .headers()
             .get(header::CONTENT_LENGTH)
-            .and_then(|value| value.to_str().ok()?.parse::<u64>().ok());
+            .and_then(|value| value.to_str().ok()?.parse::<u64>().ok())
+            .or_else(|| response.body().size_hint().exact());
         if length.is_some_and(|length| length < self.min_size.max(1)) {
             return false;
         }
@@ -365,7 +389,10 @@ fn compressible(response: &Response) -> bool {
     {
         return false;
     }
-    let headers = response.headers();
+    compressible_headers(response.headers())
+}
+
+fn compressible_headers(headers: &HeaderMap) -> bool {
     if headers.contains_key(header::CONTENT_ENCODING) || headers.contains_key(header::CONTENT_RANGE)
     {
         return false;
@@ -442,32 +469,6 @@ impl Reselect {
             .take()?;
         tokio::task::spawn_blocking(move || work(weak)).await.ok()
     }
-}
-
-/// Whether `If-None-Match` lists `*` or exactly the tag this client is sent:
-/// `etag`, or its weak form when `weak`.
-fn lists_sent_tag(
-    if_none_match: Option<&HeaderValue>,
-    etag: Option<&HeaderValue>,
-    weak: bool,
-) -> bool {
-    let (Some(if_none_match), Some(etag)) = (if_none_match, etag) else {
-        return true;
-    };
-    let etag = etag.as_bytes();
-    let opaque = etag.strip_prefix(b"W/").unwrap_or(etag);
-    let weak = weak || opaque.len() < etag.len();
-    if_none_match
-        .as_bytes()
-        .split(|byte| *byte == b',')
-        .map(<[u8]>::trim_ascii)
-        .any(|candidate| {
-            candidate == b"*"
-                || match candidate.strip_prefix(b"W/") {
-                    Some(tag) => weak && tag == opaque,
-                    None => !weak && candidate == opaque,
-                }
-        })
 }
 
 /// Text-like media types; already-compressed formats are left alone.
@@ -1634,30 +1635,6 @@ mod tests {
             assert_eq!(response.status(), status, "{case}");
             assert!(response.extensions().get::<Marker>().is_some(), "{case}");
         }
-    }
-
-    #[test]
-    fn if_none_match_lists_the_tag_in_the_form_sent() {
-        let tag = |value: &'static str| HeaderValue::from_static(value);
-        let strong = tag("\"v1\"");
-        let weak = tag("W/\"v1\"");
-        assert!(lists_sent_tag(Some(&tag("\"v1\"")), Some(&strong), false));
-        assert!(!lists_sent_tag(
-            Some(&tag("W/\"v1\"")),
-            Some(&strong),
-            false
-        ));
-        assert!(lists_sent_tag(
-            Some(&tag(" W/\"v1\" ")),
-            Some(&strong),
-            true
-        ));
-        assert!(!lists_sent_tag(Some(&tag("\"v1\"")), Some(&strong), true));
-        // A tag that is weak already is sent as it is.
-        assert!(lists_sent_tag(Some(&tag("W/\"v1\"")), Some(&weak), false));
-        assert!(!lists_sent_tag(Some(&tag("\"v1\"")), Some(&weak), false));
-        assert!(lists_sent_tag(Some(&tag("\"a\", *")), Some(&strong), true));
-        assert!(!lists_sent_tag(Some(&tag("\"v10\"")), Some(&strong), false));
     }
 
     #[test]

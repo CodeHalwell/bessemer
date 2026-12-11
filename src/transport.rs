@@ -348,6 +348,11 @@ async fn serve_hyper<S>(
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
     let mut stopped = context.stop.clone();
+    // A declined upgrade gets one ordinary response and closes. Hyper drops
+    // response extensions before it writes the body, so keep delivery with
+    // the connection until it has flushed that response and shut down.
+    let delivery = Mutex::new(None);
+    let pending = &delivery;
     let service = service_fn(move |request: Request<hyper::body::Incoming>| {
         let checked = checked.clone();
         let context = context.clone();
@@ -369,6 +374,9 @@ async fn serve_hyper<S>(
                 response
                     .headers_mut()
                     .insert(header::CONNECTION, HeaderValue::from_static("close"));
+                *pending.lock().unwrap() = response
+                    .extensions_mut()
+                    .remove::<crate::deferred::AfterResponse>();
             }
             if max_requests > 0 && completed.fetch_add(1, Ordering::Relaxed) >= max_requests - 1 {
                 recycle.notify_one();
@@ -387,12 +395,16 @@ async fn serve_hyper<S>(
         .serve_connection(TokioIo::new(io), service)
         .with_upgrades();
     tokio::pin!(connection);
-    tokio::select! {
-        result = &mut connection => { let _ = result; }
+    let result = tokio::select! {
+        result = &mut connection => result,
         _ = stopped.changed() => {
             connection.as_mut().graceful_shutdown();
-            let _ = connection.await;
+            connection.await
         }
+    };
+    let after = delivery.lock().unwrap().take();
+    if let Some(after) = after {
+        after.finish(result.is_ok());
     }
 }
 

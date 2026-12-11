@@ -9,6 +9,23 @@ package). Detailed test evidence for each candidate lives in
 
 ## [Unreleased]
 
+### Fixed
+
+- HTTP/1 writers flush pending TLS data before reporting delivery. Declined
+  upgrades run queued tasks after a successful response.
+- Synchronous yield dependencies can exit when the handler pool is saturated.
+  Cleanup preserves falsey exceptions and the context that acquired each
+  dependency. Middleware can replace a stream without signalling a disconnect.
+- CPU jobs can return HTTP errors without breaking the process pool. Workers
+  with several event loops join CPU jobs before closing their executors.
+- ASGI producer cancellation wakes the response reader. Synchronous stream
+  iterators open, advance and close off the loop in the same context.
+- Request validation distinguishes absent bodies from explicit null, preserves
+  validator ordering, checks transformed lengths and rejects float overflow.
+  Explicit falsey providers and HTTPS on mounted test routes are honoured.
+- HEAD error lengths and compression metadata follow the GET representation.
+  Conditional requests handle quoted commas and repeated ETag fields.
+
 ## [1.0.0] - 2026-12-09
 
 The first stable release. The runtime source is the same as 1.0.0rc14;

@@ -36,6 +36,8 @@ def load(path: str) -> tuple[dict, list[dict]]:
         raise TypeError("result must contain a sample list")
     if not isinstance(meta, dict) or not isinstance(meta.get("settings", {}), dict):
         raise TypeError("result metadata must be an object")
+    if not isinstance(meta.get("settings", {}).get("route_connections", {}), dict):
+        raise TypeError("route connections must be an object")
     if not isinstance(samples, list) or any(
         not isinstance(sample, dict)
         or any(
@@ -72,6 +74,21 @@ def group_reasons(meta, group):
     return list(dict.fromkeys(reasons))
 
 
+def workload(meta, sample):
+    """Only compare settings that affect this route and round."""
+    settings = meta.get("settings", {})
+    overrides = settings.get("route_connections", {})
+    connections = overrides.get(sample["route"], settings.get("connections"))
+    return {
+        "mode": meta.get("mode"),
+        "duration": settings.get("duration"),
+        "warmup": settings.get("warmup"),
+        "warmup skipped": sample["warmup"].get("skipped") is True,
+        "client_cpus": settings.get("client_cpus"),
+        "connections": sample.get("connections", connections),
+    }
+
+
 def paired_ratios(left_meta, left, right_meta, right):
     reasons = ["base " + reason for reason in group_reasons(left_meta, left)]
     reasons += ["head " + reason for reason in group_reasons(right_meta, right)]
@@ -83,8 +100,16 @@ def paired_ratios(left_meta, left, right_meta, right):
         reasons.append("unmatched rounds")
     if reasons:
         return None, reasons
-    before = {sample["round"]: sample["ok_rps"] for sample in left}
-    ratios = [sample["ok_rps"] / before[sample["round"]] for sample in right]
+    before = {sample["round"]: sample for sample in left}
+    ratios = []
+    for sample in right:
+        base = before[sample["round"]]
+        original = workload(left_meta, base)
+        current = workload(right_meta, sample)
+        mismatches = [key for key in original if original[key] != current[key]]
+        if mismatches:
+            return None, ["unmatched " + key for key in mismatches]
+        ratios.append(sample["ok_rps"] / base["ok_rps"])
     return statistics.median(ratios), []
 
 

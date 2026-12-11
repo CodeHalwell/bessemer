@@ -72,6 +72,32 @@ def build_app(events):
 
 
 class TestClientTests(unittest.TestCase):
+    def test_https_override_reaches_nested_mounts_and_is_reset(self):
+        from bessemer.middleware import HTTPSRedirectMiddleware
+
+        app, child, nested = App(), App(), App()
+        app.add_middleware(HTTPSRedirectMiddleware)
+
+        @app.get("/scheme")
+        @child.get("/scheme")
+        @nested.get("/scheme")
+        async def scheme(request: Request):
+            return request.scheme
+
+        child.mount("/nested", nested)
+        app.mount("/child", child)
+        with TestClient(
+            app, base_url="https://testserver", follow_redirects=False
+        ) as client:
+            for path in ("/scheme", "/child/scheme", "/child/nested/scheme"):
+                with self.subTest(path=path):
+                    reply = client.get(path)
+                    self.assertEqual(reply.status_code, 200)
+                    self.assertEqual(reply.json(), "https")
+                    self.assertEqual(
+                        client.get("http://testserver" + path).status_code, 307
+                    )
+
     def setUp(self):
         self.events = []
         self.app = build_app(self.events)

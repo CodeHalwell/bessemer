@@ -500,14 +500,16 @@ def _middleware_level(function, call_next, request, future, adopt):
     return call
 
 
-async def _close_iterator(worker, iterator) -> None:
+async def _close_iterator(worker, iterator, *, execution_context=None) -> None:
     # Closing a body that never started is best effort. A sync close may
     # block, so it runs on the executor like every other sync call.
     with suppress(Exception):
         if (aclose := getattr(iterator, "aclose", None)) is not None:
             await aclose()
         elif (close := getattr(iterator, "close", None)) is not None:
-            await worker._call_sync(close, (), {}, None)
+            await worker._call_sync(
+                close, (), {}, None, execution_context=execution_context
+            )
 
 
 class _ResponseStream:
@@ -528,15 +530,15 @@ class _ResponseStream:
         self._closing = False
         content = response.body_iterator
         self._async = hasattr(content, "__aiter__")
-        self._iterator = content.__aiter__() if self._async else iter(content)
+        self._iterator = content.__aiter__() if self._async else content
         self._asgi_length = (
             self._iterator.length if type(self._iterator) is _ASGIBody else None
         )
-        # A sync iterator runs in executor threads; every step and its close
-        # share one context so ContextVar changes and tokens survive across
-        # chunks, as they do for generator dependencies.
+        # A sync iterator runs in executor threads. Acquisition, every step
+        # and close share one context so ContextVar tokens survive across them.
         self._sync_context: contextvars.Context | None = None
         if not self._async:
+            self._sync_context = contextvars.copy_context()
             self._sync_lock = threading.Lock()
             self._sync_pending: list[bytes] = []
             self._sync_reserved = 0
@@ -678,6 +680,11 @@ class _ResponseStream:
         # Middleware consumes unbatched bytes in the stream's request context.
         return self._submit(lambda: self._pull(bytes))
 
+    def _open_sync(self):
+        # Save the acquired iterator even if cancellation arrives while
+        # __iter__ runs, so the caller can still close it.
+        self._iterator = iter(self._iterator)
+
     def _pull_sync(self, store):
         if self._sync_stop.is_set():
             return _END
@@ -700,8 +707,6 @@ class _ResponseStream:
         current_request.set(self._request)
         error = None
         try:
-            if not self._async and self._sync_context is None:
-                self._sync_context = contextvars.copy_context()
             while True:
                 if self._async:
                     chunk = await anext(self._iterator, _END)
@@ -952,8 +957,6 @@ class _ResponseStream:
         # The handler's request binding was reset when _invoke returned; the
         # stream still belongs to that request.
         current_request.set(self._request)
-        if not self._async and self._sync_context is None:
-            self._sync_context = contextvars.copy_context()
         try:
             if self._async:
                 await self._produce_async()
@@ -1011,8 +1014,9 @@ class _ResponseStream:
             raise RuntimeError("streaming response failed") from None
         return None
 
-    async def _close(self) -> None:
-        self._request._disconnected = True
+    async def _close(self, *, replaced=False) -> None:
+        if not replaced:
+            self._request._disconnected = True
         if self._closing:
             # A close is already running (for example a disconnect, then
             # worker shutdown): wait for it rather than cancelling the
@@ -1033,7 +1037,10 @@ class _ResponseStream:
         # Wake a read blocked on the cancelled producer so its future settles.
         self._ready.set()
         if not self._finished:
-            await self._finish(asyncio.CancelledError())
+            # HTTP middleware can return another response without cancelling
+            # the request. Close the unused iterator, but give dependencies
+            # the same successful exit as when deferred until after delivery.
+            await self._finish(None if replaced else asyncio.CancelledError())
         elif self._background_run is not None and not self._background_run.done():
             # The body reached EOF and background tasks are still running:
             # interrupt them; dependency cleanup still runs, shielded.
@@ -1063,7 +1070,7 @@ class _ResponseStream:
         self._discard_buffer()
         current_request.set(self._request)
         try:
-            if error is not None:
+            if error is not None or self._closing:
                 close = getattr(
                     self._iterator, "aclose" if self._async else "close", None
                 )
@@ -1089,7 +1096,8 @@ class _ResponseStream:
         except BaseException as failure:  # noqa: BLE001
             _log_unhandled("Unhandled %s after a streaming response", failure)
             self._cleanup_failed = True
-            error = error or failure
+            if error is None:
+                error = failure
         finally:
             try:
                 # A cancelled stream (disconnect, timeout, shutdown) unwinds
@@ -1663,6 +1671,12 @@ class Worker:
         self._heartbeat_fd = heartbeat_fd
         self._heartbeat_task: asyncio.Task | None = None
         self._executor = _sync_executor(sync_workers, implicit_sync)
+        # All handler threads may be waiting to acquire resources held by
+        # earlier requests. Their generator exits must be able to run without
+        # a free handler thread. Cleanup threads start on demand.
+        self._cleanup_executor = ContextThreadPoolExecutor(
+            max_workers=min(sync_workers, 8), thread_name_prefix="bessemer-cleanup"
+        )
         self._loop = new_loop()
         # With the Rust loop and a single lane, the HTTP server can run on the
         # loop's own thread in the loop's embedded Tokio runtime: no hand-off
@@ -1785,15 +1799,15 @@ class Worker:
                 try:
                     self._loop.run_until_complete(self._shutdown_cpu())
                 finally:
-                    self._executor.shutdown(wait=True, cancel_futures=True)
-                    self._loop.close()
+                    self._close_loops_and_executors()
 
     async def _shutdown_cpu(self) -> None:
         for app in reversed(self._cpu_apps):
             try:
                 await app._shutdown_cpu()
             except BaseException as error:  # noqa: BLE001 -- Finish releasing every application's pool.
-                self._shutdown_error = self._shutdown_error or error
+                if self._shutdown_error is None:
+                    self._shutdown_error = error
 
     def _stop_lanes(self) -> None:
         lanes = self._lanes[1:]
@@ -1803,9 +1817,16 @@ class Worker:
         for lane in lanes:
             if lane.thread is not None:
                 lane.thread.join()
-        for lane in lanes:
+
+    def _close_loops_and_executors(self) -> None:
+        # Closing any loop shuts down the shared default executor. Keep it
+        # available through CPU pool shutdown, which uses asyncio.to_thread.
+        self._cleanup_executor.shutdown(wait=True, cancel_futures=True)
+        self._executor.shutdown(wait=True, cancel_futures=True)
+        for lane in self._lanes[1:]:
             if lane.thread is None or not lane.thread.is_alive():
                 lane.loop.close()
+        self._loop.close()
 
     async def _cancel_background_tasks(self) -> None:
         current = asyncio.current_task()
@@ -2528,6 +2549,7 @@ class Worker:
         *,
         on_result=None,
         execution_context=None,
+        cleanup=False,
     ):
         # Thread context mutations do not propagate back into the request Task.
         # A generator retains its own context across acquisition and cleanup so
@@ -2543,11 +2565,10 @@ class Worker:
         loop = asyncio.get_running_loop()
         work = _SyncFuture(loop=loop)
 
+        executor = self._cleanup_executor if cleanup else self._executor
         native = self._sync_submitters.get(loop)
         if native is not None:
-            native(
-                self._executor, (function, args, kwargs, context, work, future, loop)
-            )
+            native(executor, (function, args, kwargs, context, work, future, loop))
         else:
 
             def settle(result, error):
@@ -2603,7 +2624,7 @@ class Worker:
                     # failed call had in scope would wait for the collector.
                     result = error = None
 
-            self._executor.execute(invoke)
+            executor.execute(invoke)
         cancellation = None
         try:
             try:
@@ -2669,6 +2690,7 @@ class Worker:
                     {},
                     None,
                     execution_context=context,
+                    cleanup=True,
                 )
 
             return await self._call_sync(
@@ -2714,17 +2736,17 @@ class Worker:
         # in a shielded cleanup Task in their original context.
         if not stack._exit_callbacks:
             return False
+        # A user exception can be falsey or even raise in __bool__. Only
+        # absence of an exception denotes a successful dependency exit.
+        error_type = type(error) if error is not None else None
+        traceback = error.__traceback__ if error is not None else None
         if inline is not None and inline._begin_cleanup():
             # ``inline`` is the invocation whose task (running in ``context``)
             # is calling: while the cleanup runs here, the invocation defers
             # any cancellation, which is all a separate shielded Task would
             # achieve, without that Task and its loop iterations.
             try:
-                suppressed = await stack.__aexit__(
-                    type(error) if error else None,
-                    error,
-                    error.__traceback__ if error else None,
-                )
+                suppressed = await stack.__aexit__(error_type, error, traceback)
             finally:
                 cancelled = inline._end_cleanup()
             if cancelled:
@@ -2733,11 +2755,7 @@ class Worker:
 
         async def close_stack():
             try:
-                return True, await stack.__aexit__(
-                    type(error) if error else None,
-                    error,
-                    error.__traceback__ if error else None,
-                )
+                return True, await stack.__aexit__(error_type, error, traceback)
             except BaseException as cleanup_error:  # noqa: BLE001 -- Preserve finalizer failures without terminating the loop.
                 # asyncio Tasks rethrow SystemExit/KeyboardInterrupt onto their
                 # loop. Deliver user finalizer failures back to the invocation
@@ -2801,6 +2819,7 @@ class Worker:
         # this task: never under HTTP or ASGI middleware, which may wrap the
         # route in their own timeouts or tasks.
         inline = future if inline_cleanup else None
+        context = future._context if inline_cleanup else self._response_context(future)
         stack = AsyncExitStack()
         try:
             plan = getattr(route, "plan", None)
@@ -2869,7 +2888,7 @@ class Worker:
                     await self._await_result(result, future)
         except BaseException as error:
             suppressed = await self._finish_exit(
-                stack, error, context=future._context, inline=inline
+                stack, error, context=context, inline=inline
             )
             if suppressed:
                 raise RuntimeError(
@@ -2877,14 +2896,27 @@ class Worker:
                 ) from error
             raise
         else:
-            await self._finish_exit(stack, None, context=future._context, inline=inline)
+            await self._finish_exit(stack, None, context=context, inline=inline)
             return response
+
+    @staticmethod
+    def _response_context(future):
+        # HTTP middleware can run call_next in a separate task. Generator
+        # tokens must be reset in the exact context in which they were set.
+        # A native call can also finish outside an asyncio task.
+        task = asyncio.current_task()
+        return task.get_context() if task is not None else future._context
 
     def _defer_tasks(self, future, request, tasks, stack=None, stream=None):
         if not tasks or isinstance(future, _InvocationFuture):
             return False
         handle = _AfterResponse(
-            self, request, tasks, stack or AsyncExitStack(), future._context, stream
+            self,
+            request,
+            tasks,
+            stack or AsyncExitStack(),
+            self._response_context(future),
+            stream,
         )
         future._defer_background(self._start_after_response, handle)
         return True
@@ -2936,8 +2968,23 @@ class Worker:
         # Dependencies and background tasks outlive the handler: the
         # stream owns the exit stack and finishes it after the last chunk.
         stream = _ResponseStream(
-            self, result, stack, background, future._context, request
+            self, result, stack, background, self._response_context(future), request
         )
+        if not stream._async:
+            try:
+                await self._call_sync(
+                    stream._open_sync,
+                    (),
+                    {},
+                    future,
+                    execution_context=stream._sync_context,
+                )
+                future._raise_if_cancel_requested()
+            except asyncio.CancelledError:
+                await _close_iterator(
+                    self, stream._iterator, execution_context=stream._sync_context
+                )
+                raise
         self._streams.add(stream)
         if self._defer_tasks(future, request, background._tasks, stack, stream):
             stream._background = BackgroundTasks()
@@ -3464,7 +3511,7 @@ class Worker:
             if response is not returned:
                 if response._kind == "stream":
                     cancelled |= await self._close_stream_shielded(
-                        response._native_body
+                        response._native_body, replaced=returned is not None
                     )
                 elif response._kind == "file":
                     response._native_body.close()
@@ -3477,12 +3524,12 @@ class Worker:
             raise asyncio.CancelledError
 
     @staticmethod
-    async def _close_stream_shielded(stream) -> bool:
+    async def _close_stream_shielded(stream, *, replaced=False) -> bool:
         """Close a stream to completion; report whether cancellation arrived."""
         # Close in the stream's own context, as every other step of the
         # stream runs, so iterator finalizers see their ContextVars.
         task = asyncio.get_running_loop().create_task(
-            stream._close(), context=stream._context
+            stream._close(replaced=replaced), context=stream._context
         )
         cancelled = False
         while not task.done():
@@ -3631,7 +3678,9 @@ class Worker:
             await asyncio.gather(*finishing, return_exceptions=True)
         await self._finish_exit(
             self._app_dependency_stack,
-            self._startup_error or self._shutdown_error,
+            self._startup_error
+            if self._startup_error is not None
+            else self._shutdown_error,
             context=self._lifecycle_context,
         )
 
@@ -3640,8 +3689,7 @@ class Worker:
             return
         if self._thread.ident is None:
             self._stop_lanes()
-            self._executor.shutdown(wait=True, cancel_futures=True)
-            self._loop.close()
+            self._close_loops_and_executors()
             self._closed = True
             return
         if self._heartbeat_fd is not None and not getattr(
@@ -3651,9 +3699,10 @@ class Worker:
             try:
                 os.write(self._heartbeat_fd, b"d")
             except OSError as error:
-                self._shutdown_error = self._shutdown_error or RuntimeError(
-                    "supervisor drain notification failed"
-                )
+                if self._shutdown_error is None:
+                    self._shutdown_error = RuntimeError(
+                        "supervisor drain notification failed"
+                    )
                 _LOG.error("Worker drain notification failed: %s", type(error).__name__)
                 if os.environ.get("BESSEMER_SUPERVISED_WORKER") == "1":
                     # Native service has stopped. Do not leave an unobservable

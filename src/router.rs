@@ -472,15 +472,10 @@ impl Dispatcher {
             Some(entry) => select(&entry.routes, &method),
         };
         let template = entry.map_or("<unmatched>", |entry| &*entry.template);
-        // With compression on, `If-None-Match` tells which representation a
-        // `304` revalidates; it is read now, before the handler has the request.
-        let (coding, if_none_match) = match self.controls.compression() {
-            Some(compression) => (
-                compression.negotiate(request.headers()),
-                request.headers().get(header::IF_NONE_MATCH).cloned(),
-            ),
-            None => (None, None),
-        };
+        let coding = self
+            .controls
+            .compression()
+            .and_then(|compression| compression.negotiate(request.headers()));
         let peer = peer.or_else(|| {
             request
                 .extensions()
@@ -544,7 +539,7 @@ impl Dispatcher {
                             request,
                             self.controls
                                 .compression()
-                                .and_then(|compression| compression.file_preview(coding)),
+                                .and_then(|compression| compression.preview(coding)),
                             // Only a plain response may skip the controls'
                             // map: they add nothing to its headers.
                             direct
@@ -586,20 +581,15 @@ impl Dispatcher {
             {
                 response = Box::pin(compression.complete(
                     coding,
-                    if_none_match.as_ref(),
+                    request.headers().get_all(header::IF_NONE_MATCH),
                     response,
                     &self.state.response_bytes,
                 ))
                 .await;
             }
             if method == Method::HEAD {
-                if let Some(coding) = coding
-                    && response
-                        .extensions()
-                        .get::<crate::static_files::FileProbe>()
-                        .is_some()
-                {
-                    let (completed, omit) = Box::pin(compression.prepare_file_head(
+                if let Some(coding) = coding {
+                    let (completed, omit) = Box::pin(compression.prepare_encoded_head(
                         coding,
                         response,
                         &self.state.response_bytes,
