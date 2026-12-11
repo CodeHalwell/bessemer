@@ -47,6 +47,12 @@ The patch release includes the review fixes rebased onto 1.0.0. The
 builds from checks on the updated runtime. The RC14 benchmark reports apply
 to the published RC14 wheels.
 
+The installed 1.0.1 Linux wheel passed the full CPython 3.12 checks and
+the ten-minute soak with 60,003 requests and no unexpected errors.
+The 1.0.1 runtime image passed both memory configurations. The production
+image passed its HTTP and missing-key checks and the ten-minute soak.
+The final release workflow and long-duration qualification remain open.
+
 ## 11 December 2026 follow-up to the RC13 review
 
 The fixes first tested on `d433f4b` have been rebased onto the 1.0.0
