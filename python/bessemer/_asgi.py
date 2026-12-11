@@ -125,6 +125,14 @@ class _Exchange:
         self._finished = asyncio.Event()
         self.error: BaseException | None = None
         self.task = asyncio.get_running_loop().create_task(self._run(app, scope))
+        self.task.add_done_callback(self._producer_done)
+
+    def _producer_done(self, task) -> None:
+        # Cancellation can occur even before _run starts. Wake a waiting
+        # reader without blocking shutdown behind an unread response. If a
+        # message is queued, _next will see task.done() after draining it.
+        if self._queue.empty():
+            self._queue.put_nowait((_DONE, None))
 
     async def _run(self, app, scope) -> None:
         try:
@@ -133,7 +141,6 @@ class _Exchange:
             raise
         except BaseException as error:  # noqa: BLE001 -- Reported to the reader.
             self.error = error
-        await self._queue.put((_DONE, None))
 
     async def receive(self) -> dict[str, Any]:
         if not self._received:
@@ -161,7 +168,14 @@ class _Exchange:
     async def _next(self):
         if self._next_demand is not None:
             self._next_demand.set()
-        message, self._next_demand = await self._queue.get()
+        if self.task.done() and self._queue.empty():
+            message, self._next_demand = _DONE, None
+        else:
+            message, self._next_demand = await self._queue.get()
+        if message is _DONE and self.task.cancelled():
+            # The ASGI producer stopped independently. Cancellation of the
+            # reader itself still propagates from the await above.
+            raise RuntimeError("ASGI app cancelled before completing its response")
         if message is _DONE and self.error is not None:
             # Raised once, and held nowhere afterwards: the traceback names
             # this exchange's frames, so keeping the error (here or in a

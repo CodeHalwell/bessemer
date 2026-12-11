@@ -267,8 +267,8 @@ class Container:
             time.sleep(0.03)
         raise AssertionError("container qualification condition timed out")
 
-    def request(self, method, path):
-        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=4)
+    def request(self, method, path, *, timeout=4):
+        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=timeout)
         try:
             connection.request(method, path, headers={"Connection": "close"})
             response = connection.getresponse()
@@ -463,8 +463,13 @@ def lifecycle(container, args):
     verify_identity(replacement, args, container.result)
     reload_tag = uuid.uuid4().hex
     with ThreadPoolExecutor(max_workers=1) as executor:
+        # Keep the old worker busy until we can observe overlap. A fixed
+        # sleep races replacement startup and the Docker process probe.
         old_request = executor.submit(
-            container.request, "GET", f"/hold?tag={reload_tag}&seconds=2"
+            container.request,
+            "GET",
+            f"/hold?tag={reload_tag}&wait_for_release=true",
+            timeout=14,
         )
         container.wait(
             lambda: any(
@@ -499,10 +504,22 @@ def lifecycle(container, args):
             "overlap_worker_pids": overlap,
             "replacement_ready_seconds": time.monotonic() - reload_started,
         }
-        status, body = old_request.result(timeout=3)
-        assert status == 200 and json.loads(body)["pid"] == replacement["pid"], (
-            "old worker did not finish its draining request"
+        container.docker.call(
+            "exec",
+            container.cid,
+            "python",
+            "-c",
+            "from pathlib import Path; import sys; "
+            "Path('/tmp/reload-release').write_text(sys.argv[1])",
+            reload_tag,
         )
+        status, body = old_request.result(timeout=3)
+        assert status == 200 and json.loads(body) == {
+            "pid": replacement["pid"],
+            "tag": reload_tag,
+            "completed": True,
+        }, "old worker did not finish its draining request"
+        container.result["rolling_reload"]["old_request_completed"] = True
     tag = uuid.uuid4().hex
     with ThreadPoolExecutor(max_workers=1) as executor:
         held = executor.submit(

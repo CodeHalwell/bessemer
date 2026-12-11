@@ -291,6 +291,20 @@ class BackgroundDeliveryTests(unittest.TestCase):
             self.assertEqual(events, ["route", "middleware"])
 
     def test_abandoned_stream_skips_tasks_and_holds_capacity_through_cleanup(self):
+        self._abandon_stream({})
+
+    def test_abandoned_declined_upgrade_skips_tasks_through_cleanup(self):
+        # A declined upgrade hands the delivery guard to Hyper's connection.
+        # Losing the client mid-body must take the same cleanup path.
+        self._abandon_stream(
+            {
+                "Upgrade": "h2c",
+                "Connection": "Upgrade, HTTP2-Settings",
+                "HTTP2-Settings": "AAMAAABkAAQAAAAA",
+            }
+        )
+
+    def _abandon_stream(self, headers):
         closing, release, closed, ran = (
             threading.Event(),
             threading.Event(),
@@ -331,8 +345,10 @@ class BackgroundDeliveryTests(unittest.TestCase):
                 "127.0.0.1", client._port, timeout=2
             )
             try:
-                connection.request("GET", "/stream")
+                connection.request("GET", "/stream", headers=headers)
                 response = connection.getresponse()
+                if headers:
+                    self.assertTrue(response.will_close)
                 self.assertEqual(response.read1(5), b"first")
                 response.close()
                 connection.close()

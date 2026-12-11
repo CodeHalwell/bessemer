@@ -1,5 +1,7 @@
 """Bounded sync stream batches preserve delivery, cancellation and contexts."""
 
+import asyncio
+import concurrent.futures
 import contextvars
 import socket
 import sys
@@ -8,7 +10,7 @@ import time
 import unittest
 from unittest.mock import patch
 
-from bessemer import App, StreamingResponse
+from bessemer import App, EventSourceResponse, StreamingResponse
 from bessemer.testclient import TestClient
 from bessemer.worker import Worker
 
@@ -24,6 +26,90 @@ def collect(stream):
 
 
 class SyncStreamTests(unittest.TestCase):
+    def test_non_iterable_event_source_is_rejected_at_construction(self):
+        with self.assertRaises(TypeError):
+            EventSourceResponse(None)
+
+    def test_sync_iterable_uses_one_off_loop_context_from_iter_to_eof(self):
+        app = App()
+        current = contextvars.ContextVar("current_stream")
+        events = []
+
+        class Source:
+            def __iter__(self):
+                try:
+                    asyncio.get_running_loop()
+                except RuntimeError:
+                    events.append("off loop")
+                else:
+                    events.append("on loop")
+                self.token = current.set(self)
+                self.sent = False
+                return self
+
+            def __next__(self):
+                if self.sent:
+                    current.reset(self.token)
+                    raise StopIteration
+                self.sent = True
+                return b"ok"
+
+        @app.get("/stream")
+        async def stream():
+            return StreamingResponse(Source())
+
+        @app.get("/events")
+        async def sse():
+            return EventSourceResponse(Source())
+
+        loops = ("asyncio", "bessemer") if sys.platform != "win32" else ("asyncio",)
+        for loop in loops:
+            with TestClient(app, server_options={"event_loop": loop}) as client:
+                for path in ("/stream", "/events"):
+                    with self.subTest(loop=loop, path=path):
+                        events.clear()
+                        self.assertEqual(client.get(path).content, b"ok")
+                        self.assertEqual(events, ["off loop"])
+
+    def test_cancel_during_iter_closes_the_acquired_iterator_in_its_context(self):
+        app = App()
+        current = contextvars.ContextVar("opening_stream")
+        opening, release, closed = (threading.Event() for _ in range(3))
+
+        class Iterator:
+            def __next__(self):
+                raise AssertionError("cancelled stream advanced")
+
+            def close(self):
+                current.reset(self.token)
+                closed.set()
+
+        class Source:
+            def __iter__(self):
+                iterator = Iterator()
+                iterator.token = current.set(iterator)
+                opening.set()
+                if not release.wait(5):
+                    raise RuntimeError("test did not release iterator construction")
+                return iterator
+
+        @app.get("/stream")
+        async def stream():
+            return StreamingResponse(Source())
+
+        with Worker(app, sync_workers=1) as worker:
+            result = worker.submit(0, {})
+            try:
+                self.assertTrue(opening.wait(5))
+                result.cancel()
+                self.assertFalse(result.done())
+            finally:
+                release.set()
+            with self.assertRaises(concurrent.futures.CancelledError):
+                result.result(timeout=5)
+            self.assertTrue(closed.is_set())
+            self.assertFalse(worker._streams)
+
     def test_small_chunks_use_bounded_batches_instead_of_one_submission_per_item(self):
         app = App()
         count, size = 4096, 64

@@ -737,11 +737,30 @@ fn response_headers(headers: &Bound<'_, PyAny>) -> PyResult<HeaderMap> {
     Ok(output)
 }
 
+/// HEAD usually needs only the length. Retain a budgeted body only when
+/// compression must inspect it to decide which representation GET would send.
+#[derive(Clone, Copy)]
+pub(crate) enum ResponseMode {
+    Full,
+    Head(Option<compression::Preview>),
+}
+
+impl ResponseMode {
+    fn omit_body(self, headers: &HeaderMap, length: usize) -> bool {
+        match self {
+            Self::Full => false,
+            Self::Head(preview) => {
+                preview.is_none_or(|preview| !preview.needs_body(headers, length))
+            }
+        }
+    }
+}
+
 fn decode_response(
     result: &Bound<'_, PyAny>,
     max_bytes: usize,
     budget: &budget::ByteBudget,
-    head: bool,
+    mode: ResponseMode,
     admission: &mut Option<Admission>,
 ) -> Result<Response, ResponseError> {
     let result = result
@@ -766,7 +785,7 @@ fn decode_response(
     } else {
         "json".to_owned()
     };
-    if kind == "head" && head {
+    if kind == "head" && matches!(mode, ResponseMode::Head(_)) {
         let length: Option<u64> = result.get_item(1)?.extract()?;
         let mut response = Response::new(empty_unknown_length());
         if matches!(status, 204 | 205 | 304) {
@@ -831,7 +850,7 @@ fn decode_response(
                 .entry(header::CONTENT_TYPE)
                 .or_insert(HeaderValue::from_static("application/json"));
         }
-        if head {
+        if mode.omit_body(&headers, bytes.as_bytes().len()) {
             set_head_length(&mut headers, bytes.as_bytes().len());
             Bytes::new()
         } else {
@@ -847,7 +866,7 @@ fn decode_response(
         headers
             .entry(header::CONTENT_TYPE)
             .or_insert(HeaderValue::from_static("application/json"));
-        if head {
+        if mode.omit_body(&headers, body.len()) {
             set_head_length(&mut headers, body.len());
             Bytes::new()
         } else {
@@ -941,7 +960,7 @@ fn dispatch(
     uploads: Vec<forms::Upload>,
     admission: Admission,
     metadata: Option<Box<RequestMetadata>>,
-    head: bool,
+    mode: ResponseMode,
     deadline: Instant,
 ) -> Result<(oneshot::Receiver<bridge::Reply>, CancelOnDrop), DispatchError> {
     Python::attach(|py| {
@@ -962,7 +981,7 @@ fn dispatch(
         let pending: Mutex<Option<bridge::Pending>> = Mutex::new(Some(bridge::Pending {
             sender,
             admission,
-            head,
+            mode,
             route_id,
             max_response_size: state.max_response_size,
             response_bytes: state.response_bytes.clone(),
@@ -997,7 +1016,7 @@ fn submit_native(
     uploads: Vec<forms::Upload>,
     mut admission: Admission,
     metadata: Option<Box<RequestMetadata>>,
-    head: bool,
+    mode: ResponseMode,
     deadline: Instant,
 ) -> Result<(oneshot::Receiver<bridge::Reply>, CancelOnDrop), DispatchError> {
     shared.enter(&mut admission);
@@ -1005,7 +1024,7 @@ fn submit_native(
     let pending = bridge::Pending {
         sender,
         admission,
-        head,
+        mode,
         route_id,
         max_response_size: state.max_response_size,
         response_bytes: state.response_bytes.clone(),
@@ -1103,10 +1122,15 @@ async fn handle(
     path: router::PathParams,
     info: &RequestInfo,
     request: &mut Request,
-    file_preview: Option<compression::FilePreview>,
+    preview: Option<compression::Preview>,
     mut direct: Option<&mut controls::DirectHeaders>,
 ) -> Response {
     let head = request.method() == Method::HEAD;
+    let mode = if head {
+        ResponseMode::Head(preview)
+    } else {
+        ResponseMode::Full
+    };
     if route.health {
         return (
             StatusCode::from_u16(route.status).unwrap(),
@@ -1115,25 +1139,20 @@ async fn handle(
             .into_response();
     }
     if let Some((body, content_type)) = &route.static_body {
-        let representation_length = body.len();
-        let body = if head || matches!(route.status, 204 | 205 | 304) {
-            Body::empty()
-        } else {
-            match state.response_bytes.own(body.clone()) {
-                Ok(body) => Body::from(body),
-                Err(_) => return capacity_response("Response byte capacity is full", false),
-            }
-        };
-        let mut response = Response::new(body);
+        let mut response = Response::new(Body::empty());
         *response.status_mut() = StatusCode::from_u16(route.status).unwrap();
         response
             .headers_mut()
             .insert(header::CONTENT_TYPE, content_type.clone());
-        if head && !matches!(route.status, 204 | 205 | 304) {
-            response.headers_mut().insert(
-                header::CONTENT_LENGTH,
-                HeaderValue::from_str(&representation_length.to_string()).unwrap(),
-            );
+        if !matches!(route.status, 204 | 205 | 304) {
+            if mode.omit_body(response.headers(), body.len()) {
+                set_head_length(response.headers_mut(), body.len());
+            } else {
+                *response.body_mut() = match state.response_bytes.own(body.clone()) {
+                    Ok(body) => Body::from(body),
+                    Err(_) => return capacity_response("Response byte capacity is full", false),
+                };
+            }
         }
         return response;
     }
@@ -1159,7 +1178,7 @@ async fn handle(
                     request.method(),
                     request.extensions().get::<budget::FileChunks>(),
                 )
-                .with_preview(file_preview),
+                .with_preview(preview),
             ),
         )
         .await;
@@ -1718,12 +1737,12 @@ async fn handle(
         };
         let dispatched = match lane {
             Some(shared) => submit_native(
-                state, shared, route.id, arguments, raw_body, uploads, admission, metadata, head,
+                state, shared, route.id, arguments, raw_body, uploads, admission, metadata, mode,
                 deadline,
             ),
             None => {
                 let result = dispatch(
-                    state, route.id, &arguments, uploads, admission, metadata, head, deadline,
+                    state, route.id, &arguments, uploads, admission, metadata, mode, deadline,
                 );
                 drop(arguments);
                 result
@@ -1794,7 +1813,7 @@ async fn handle(
                         request.method(),
                         request.extensions().get::<budget::FileChunks>(),
                     )
-                    .with_preview(file_preview),
+                    .with_preview(preview),
                 ))
                 .await;
             }
@@ -1816,7 +1835,7 @@ async fn handle(
     };
     // Only buffered compression and file previews read the deadline; inserting it otherwise
     // would build an extensions map for every response.
-    if file_preview.is_some() {
+    if preview.is_some() {
         response
             .extensions_mut()
             .insert(ProcessingDeadline(deadline));
@@ -1826,14 +1845,7 @@ async fn handle(
             .headers_mut()
             .insert(header::CONNECTION, HeaderValue::from_static("close"));
     }
-    // A stream's empty body keeps its unknown length (see above).
-    if head
-        && http_body::Body::size_hint(response.body())
-            .exact()
-            .is_some()
-    {
-        *response.body_mut() = Body::empty();
-    }
+    // The router drops HEAD bodies after compression and length selection.
     response
 }
 
@@ -2764,7 +2776,7 @@ mod tests {
                 envelope(b"{\"a\":1}").as_any(),
                 16,
                 &budget,
-                false,
+                ResponseMode::Full,
                 &mut None,
             )
             .unwrap();
@@ -2777,7 +2789,7 @@ mod tests {
                     envelope(&[b'1'; 17]).as_any(),
                     16,
                     &budget,
-                    false,
+                    ResponseMode::Full,
                     &mut None
                 ),
                 Err(ResponseError::Invalid)
@@ -2847,7 +2859,7 @@ mod tests {
                         _lane: bridge::LaneLoad::default(),
                     },
                     None,
-                    false,
+                    ResponseMode::Full,
                     Instant::now() + Duration::from_secs(60),
                 )
                 .unwrap()
@@ -2886,16 +2898,56 @@ mod tests {
             ] {
                 let result = py.eval(envelope, None, None).unwrap();
                 assert!(matches!(
-                    decode_response(&result, 64, &budget, false, &mut None),
+                    decode_response(&result, 64, &budget, ResponseMode::Full, &mut None),
                     Err(ResponseError::Full)
                 ));
-                let head = decode_response(&result, 64, &budget, true, &mut None).unwrap();
+                let head =
+                    decode_response(&result, 64, &budget, ResponseMode::Head(None), &mut None)
+                        .unwrap();
                 assert_eq!(head.status(), StatusCode::OK);
             }
         });
         assert_eq!(budget.available(), 0);
         drop(held);
         assert_eq!(budget.available(), 1);
+    }
+
+    #[tokio::test]
+    async fn head_only_reserves_buffered_compression_candidates() {
+        use compression::{Coding, Compression};
+
+        let budget = budget::ByteBudget::new(1024);
+        let compression = Compression::parse(&json!({"min_size": 64})).unwrap();
+        let mode = ResponseMode::Head(compression.preview(Some(Coding::Gzip)));
+        let response = Python::attach(|py| {
+            for envelope in [
+                c"(200, b'{}', (), 'json_bytes')",
+                c"(200, b'x' * 1024, [('content-type', 'image/png')], 'bytes')",
+                c"(200, b'x' * 1024, [('cache-control', 'no-transform')], 'json_bytes')",
+            ] {
+                let result = py.eval(envelope, None, None).unwrap();
+                let head = decode_response(&result, 1024, &budget, mode, &mut None).unwrap();
+                assert!(head.headers().contains_key(header::CONTENT_LENGTH));
+                assert_eq!(budget.available(), 1024);
+            }
+            let result = py
+                .eval(
+                    c"(200, b'x' * 1024, [('content-type', 'text/plain')], 'bytes')",
+                    None,
+                    None,
+                )
+                .unwrap();
+            decode_response(&result, 1024, &budget, mode, &mut None).unwrap()
+        });
+        assert_eq!(budget.available(), 0);
+        let (head, omit) = compression
+            .prepare_encoded_head(Coding::Gzip, response, &budget)
+            .await;
+        assert!(omit);
+        assert_eq!(head.headers()[header::CONTENT_ENCODING], "gzip");
+        assert_eq!(budget.available(), 0);
+        drop(head);
+        assert_eq!(budget.available(), 1024);
     }
 
     #[tokio::test]
@@ -2916,7 +2968,14 @@ mod tests {
                 )
                 .unwrap();
                 (
-                    decode_response(envelope.as_any(), 64, &budget, false, &mut None).unwrap(),
+                    decode_response(
+                        envelope.as_any(),
+                        64,
+                        &budget,
+                        ResponseMode::Full,
+                        &mut None,
+                    )
+                    .unwrap(),
                     address,
                 )
             });
@@ -3016,7 +3075,7 @@ mod tests {
                 Vec::new(),
                 admission,
                 None,
-                false,
+                ResponseMode::Full,
                 Instant::now() - Duration::from_millis(1),
             );
             assert!(matches!(result, Err(DispatchError::Expired)));
@@ -3087,7 +3146,7 @@ mod tests {
                     Vec::new(),
                     admission,
                     None,
-                    false,
+                    ResponseMode::Full,
                     deadline,
                 );
                 if expired {
@@ -3154,7 +3213,7 @@ mod tests {
                 Vec::new(),
                 admission,
                 None,
-                false,
+                ResponseMode::Full,
                 Instant::now() + Duration::from_secs(60),
             )
             .unwrap()

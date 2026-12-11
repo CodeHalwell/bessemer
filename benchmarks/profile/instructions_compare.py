@@ -26,6 +26,7 @@ import argparse
 import http.client
 import json
 import os
+import re
 import signal
 import socket
 import subprocess
@@ -36,6 +37,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 APP_DIR = HERE.parent / "compare"
+STARTUP_TIMEOUT = 300  # Instrumented imports can exceed the normal 30 s deadline.
 ECHO = json.dumps(
     {
         "items": [
@@ -58,7 +60,9 @@ def free_port() -> int:
         return sock.getsockname()[1]
 
 
-def wait_ready(port: int, server: subprocess.Popen, deadline: float = 300) -> None:
+def wait_ready(
+    port: int, server: subprocess.Popen, deadline: float = STARTUP_TIMEOUT
+) -> None:
     end = time.monotonic() + deadline
     while time.monotonic() < end:
         if server.poll() is not None:
@@ -92,10 +96,46 @@ def drive(port: int, route: str, count: int) -> None:
         conn.close()
 
 
-def callgrind_control(*args: str) -> None:
+def callgrind_control(prefix: str, pid: str, command: str) -> None:
+    # callgrind_control can return success when no process was found or
+    # when its vgdb subprocess failed. Address just this worker directly.
     subprocess.run(
-        ["callgrind_control", *args], check=False, capture_output=True, timeout=60
+        ["vgdb", prefix, f"--pid={pid}", command],
+        check=True,
+        stdout=sys.stderr,
+        timeout=60,
     )
+
+
+def worker_pid(directory: Path) -> str:
+    # A restarted worker would have missed the counter reset.
+    log = (directory / "server.log").read_text(errors="replace")
+    workers = re.findall(r"\bworker started pid=([0-9]+)\b", log)
+    if len(workers) != 1:
+        raise RuntimeError(f"expected one worker for the measurement, saw {workers}")
+    return workers[0]
+
+
+def worker_instructions(directory: Path) -> int:
+    # Read the log again at shutdown to catch restarts during the run.
+    pid = worker_pid(directory)
+    dumps = [
+        path
+        for path in directory.glob(f"callgrind.out.{pid}.*")
+        if path.suffix[1:].isdigit()
+    ]
+    if len(dumps) != 1:
+        raise RuntimeError(
+            f"expected one numbered dump for worker {pid}, saw {len(dumps)}"
+        )
+    with dumps[0].open() as stream:
+        for line in stream:
+            if line.startswith("summary:"):
+                fields = line.split()
+                if len(fields) >= 2 and fields[1].isdigit() and int(fields[1]) > 0:
+                    return int(fields[1])
+                break
+    raise RuntimeError(f"missing or invalid instruction count for worker {pid}")
 
 
 def stop_server(server: subprocess.Popen) -> None:
@@ -142,6 +182,8 @@ def measure(python: str, route: str, loop: str, requests: int, warmup: int) -> i
                 str(port),
                 "--workers",
                 "1",
+                "--startup-timeout",
+                str(STARTUP_TIMEOUT),
             ],
             cwd=APP_DIR,
             env=env,
@@ -153,9 +195,10 @@ def measure(python: str, route: str, loop: str, requests: int, warmup: int) -> i
             wait_ready(port, server)
             drive(port, route, warmup)
             # Zero the counters, serve exactly `requests` requests, and dump.
-            callgrind_control(f"--vgdb-prefix={out}/vgdb", "-z")
+            pid = worker_pid(Path(out))
+            callgrind_control(f"--vgdb-prefix={out}/vgdb", pid, "zero")
             drive(port, route, requests)
-            callgrind_control(f"--vgdb-prefix={out}/vgdb", "-d")
+            callgrind_control(f"--vgdb-prefix={out}/vgdb", pid, "dump")
             time.sleep(1)
         except Exception:
             log = (Path(out) / "server.log").read_text(errors="replace")
@@ -163,17 +206,7 @@ def measure(python: str, route: str, loop: str, requests: int, warmup: int) -> i
             raise
         finally:
             stop_server(server)
-        # The worker's dump of the measured window is the largest numbered dump.
-        best = 0
-        for dump in Path(out).glob("callgrind.out.*.*"):
-            with dump.open() as stream:
-                for line in stream:
-                    if line.startswith("summary:"):
-                        best = max(best, int(line.split()[1]))
-                        break
-        if not best:
-            raise RuntimeError("callgrind wrote no dump for the measured window")
-        return best // requests
+        return worker_instructions(Path(out)) // requests
 
 
 def main() -> int:

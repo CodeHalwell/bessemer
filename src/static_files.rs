@@ -13,7 +13,7 @@
 
 use crate::{
     budget::{ByteBudget, BytePermit, FileChunk, FileChunkWait, FileChunks, WholeFile},
-    compression::{FilePreview, Representation, Reselect},
+    compression::{Preview, Representation, Reselect},
 };
 use axum::{
     body::{Body, Bytes},
@@ -303,7 +303,7 @@ pub(crate) struct FileRequest {
     headers: HeaderMap,
     method: Method,
     chunks: Option<FileChunks>,
-    preview: Option<FilePreview>,
+    preview: Option<Preview>,
 }
 
 impl FileRequest {
@@ -316,7 +316,7 @@ impl FileRequest {
         }
     }
 
-    pub(crate) fn with_preview(mut self, preview: Option<FilePreview>) -> Self {
+    pub(crate) fn with_preview(mut self, preview: Option<Preview>) -> Self {
         self.preview = preview;
         self
     }
@@ -1153,9 +1153,35 @@ fn entity_tag(length: u64, modified: Option<SystemTime>) -> HeaderValue {
     HeaderValue::from_str(&format!("\"{length:x}-{sign}{:x}\"", stamp.unsigned_abs())).unwrap()
 }
 
-fn weak_equal(a: &[u8], b: &[u8]) -> bool {
-    let strip = |tag: &[u8]| tag.strip_prefix(b"W/").map_or(tag.to_vec(), <[u8]>::to_vec);
-    strip(a) == strip(b)
+/// Compare each If-None-Match field, including lists of entity tags.
+/// A comma inside an opaque tag is data. Backslashes do not escape quotes
+/// in entity tags (RFC 9110 section 8.8.3).
+pub(crate) fn lists_tag<'a>(
+    fields: impl IntoIterator<Item = &'a HeaderValue>,
+    etag: &HeaderValue,
+    exact: Option<bool>,
+) -> bool {
+    let tag = etag.as_bytes();
+    let opaque = tag.strip_prefix(b"W/").unwrap_or(tag);
+    let expected_weak = exact.map(|weak| weak || opaque.len() != tag.len());
+    fields.into_iter().any(|field| {
+        let mut quoted = false;
+        field
+            .as_bytes()
+            .split(|byte| {
+                if *byte == b'"' {
+                    quoted = !quoted;
+                }
+                !quoted && *byte == b','
+            })
+            .any(|candidate| {
+                let candidate = candidate.trim_ascii();
+                let weak = candidate.strip_prefix(b"W/");
+                candidate == b"*"
+                    || (expected_weak.is_none_or(|expected| expected == weak.is_some())
+                        && weak.unwrap_or(candidate) == opaque)
+            })
+    })
 }
 
 fn whole_seconds(time: SystemTime) -> u64 {
@@ -1173,21 +1199,9 @@ fn not_modified(
     modified: Option<SystemTime>,
     exact: Option<bool>,
 ) -> bool {
-    if let Some(value) = headers.get(header::IF_NONE_MATCH) {
+    if headers.contains_key(header::IF_NONE_MATCH) {
         // If-None-Match takes precedence over If-Modified-Since.
-        let etag = etag.as_bytes();
-        return value
-            .as_bytes()
-            .split(|byte| *byte == b',')
-            .any(|candidate| {
-                let candidate = candidate.trim_ascii();
-                candidate == b"*"
-                    || match exact {
-                        None => weak_equal(candidate, etag),
-                        Some(false) => candidate == etag,
-                        Some(true) => candidate.starts_with(b"W/") && weak_equal(candidate, etag),
-                    }
-            });
+        return lists_tag(headers.get_all(header::IF_NONE_MATCH), etag, exact);
     }
     let (Some(since), Some(modified)) = (
         headers
@@ -2027,6 +2041,38 @@ mod tests {
         headers.insert(header::ACCEPT_ENCODING, HeaderValue::from_static("*"));
         assert!(accepts(&headers, "gzip"));
         assert!(!accepts(&HeaderMap::new(), "gzip"));
+    }
+
+    #[test]
+    fn if_none_match_lists_the_tag_in_the_form_sent() {
+        let strong = HeaderValue::from_static("\"v1\"");
+        let weak = HeaderValue::from_static("W/\"v1\"");
+        let matches =
+            |value, tag, encoded| lists_tag([&HeaderValue::from_static(value)], tag, Some(encoded));
+        assert!(matches("\"v1\"", &strong, false));
+        assert!(!matches("W/\"v1\"", &strong, false));
+        assert!(matches(" W/\"v1\" ", &strong, true));
+        assert!(!matches("\"v1\"", &strong, true));
+        // A tag that is weak already is sent as it is.
+        assert!(matches("W/\"v1\"", &weak, false));
+        assert!(!matches("\"v1\"", &weak, false));
+        assert!(matches("\"a\", *", &strong, true));
+        assert!(!matches("\"v10\"", &strong, false));
+    }
+
+    #[test]
+    fn if_none_match_respects_quoted_commas_across_fields() {
+        let mut headers = HeaderMap::new();
+        headers.append(header::IF_NONE_MATCH, HeaderValue::from_static("\"a,*,b\""));
+        let etag = HeaderValue::from_static("\"status,1\"");
+        assert!(!not_modified(&headers, &etag, None, None));
+        headers.append(
+            header::IF_NONE_MATCH,
+            HeaderValue::from_static("\"v1\", W/\"status,1\""),
+        );
+        assert!(not_modified(&headers, &etag, None, None));
+        assert!(not_modified(&headers, &etag, None, Some(true)));
+        assert!(!not_modified(&headers, &etag, None, Some(false)));
     }
 
     #[test]

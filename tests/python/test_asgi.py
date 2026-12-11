@@ -262,6 +262,47 @@ class ASGIMiddlewareTests(unittest.TestCase):
 
 
 class ASGIRequestLifetimeTests(unittest.TestCase):
+    def test_cancelled_producer_does_not_wait_for_the_request_deadline(self):
+        app = App()
+        app.add_middleware(HeaderMiddleware)
+
+        @app.get("/cancel")
+        async def cancelled_child():
+            child = asyncio.get_running_loop().create_future()
+            child.cancel()
+            await child
+
+        async def mounted(scope, receive, send):
+            raise asyncio.CancelledError
+
+        app.mount("/mounted", mounted)
+        with TestClient(
+            app, timeout=3, server_options={"request_timeout": 0.5}
+        ) as client:
+            for path in ("/cancel", "/mounted/"):
+                with self.subTest(path=path):
+                    self.assertEqual(client.get(path).status_code, 500)
+
+    def test_cancelled_producer_before_start_and_behind_a_queued_message(self):
+        from bessemer._asgi import _Exchange
+
+        async def check():
+            async def partial(scope, receive, send):
+                await send({"type": "http.response.start", "status": 200})
+                raise asyncio.CancelledError
+
+            early = _Exchange(partial, {"method": "GET"}, b"")
+            early.task.cancel()
+            with self.assertRaisesRegex(RuntimeError, "ASGI app cancelled"):
+                await asyncio.wait_for(early.response(), 1)
+            queued = _Exchange(partial, {"method": "GET"}, b"")
+            await asyncio.sleep(0)
+            await asyncio.sleep(0)
+            with self.assertRaisesRegex(RuntimeError, "ASGI app cancelled"):
+                await asyncio.wait_for(queued.response(), 1)
+
+        asyncio.run(check())
+
     def test_a_finished_request_is_not_kept_alive_by_its_scope(self):
         import gc
         import time

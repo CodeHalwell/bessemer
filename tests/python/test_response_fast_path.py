@@ -111,7 +111,7 @@ class GoldenBytesTests(unittest.TestCase):
                         GOLDEN[f"{prefix}:{name}"],
                     )
         finally:
-            server.stop()
+            server.close()
 
     def test_plain_server_writes_the_recorded_bytes(self):
         self.check("p", "False")
@@ -200,7 +200,7 @@ class WorkerResultBytesTests(unittest.TestCase):
                             )
                             self.assertEqual(background, lean)
         finally:
-            server.stop()
+            server.close()
 
 
 MIDDLEWARE_APPLICATION = """
@@ -264,7 +264,7 @@ class MiddlewareHeaderBytesTests(unittest.TestCase):
             self.assertIn("x-frame-options: DENY", replaced)
             self.assertNotIn("SAMEORIGIN", replaced)
         finally:
-            server.stop()
+            server.close()
 
 
 BUDGET_APPLICATION = """
@@ -322,7 +322,7 @@ class ResponseBudgetTests(unittest.TestCase):
             finally:
                 connection.close()
         finally:
-            server.stop()
+            server.close()
 
 
 if __name__ == "__main__":

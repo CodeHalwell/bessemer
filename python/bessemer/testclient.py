@@ -657,7 +657,11 @@ class TestClient:
         https_override = origin.startswith("https://")
         with self._lock:
             if https_override:
-                self.app._testclient_scheme = "https"
+                # Request.app is the route owner, which may be nested several
+                # mounts below the application serving this test connection.
+                owners = [self.app, *(app for _, app in self.app._mount_tree())]
+                for owner in owners:
+                    owner._testclient_scheme = "https"
             try:
                 for attempt in (0, 1):
                     connection = self._connection
@@ -703,7 +707,8 @@ class TestClient:
                     break
             finally:
                 if https_override:
-                    self.app._testclient_scheme = None
+                    for owner in owners:
+                        owner._testclient_scheme = None
         response = TestResponse(
             method,
             origin + target,

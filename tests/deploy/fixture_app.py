@@ -124,9 +124,18 @@ async def spawn_child(enabled: bool = False):
 
 
 @app.get("/hold")
-async def hold(tag: str = "hold", seconds: float = 0.35):
+async def hold(
+    tag: str = "hold", seconds: float = 0.35, wait_for_release: bool = False
+):
     event("hold_started", tag=tag)
-    await asyncio.sleep(min(max(seconds, 0), 2))
+    if wait_for_release:
+        # Only the harness writes this marker, in the container's private
+        # tmpfs. A stalled harness must never leave this request open forever.
+        async with asyncio.timeout(12):
+            while read("/tmp/reload-release") != tag:
+                await asyncio.sleep(0.025)
+    else:
+        await asyncio.sleep(min(max(seconds, 0), 2))
     event("hold_completed", tag=tag)
     return {"completed": True, "pid": os.getpid(), "tag": tag}
 

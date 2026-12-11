@@ -11,7 +11,7 @@ import math
 import re
 import types
 import typing
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence, Sized
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
@@ -109,9 +109,8 @@ class CompiledInputs:
     embedded_body: tuple | None = None
     openapi_parameters: tuple[dict[str, Any], ...] = ()
     uses_response: bool = False
-    # Optional JSON body inputs with functional validators: the validator an
-    # explicit JSON null runs through. The scalar, model and container paths
-    # skip None, which is right only when the body was absent.
+    # Distinguish an explicit JSON null from an absent body for functional
+    # validators and default factories.
     null_validators: dict[str, Callable[[Any], Any]] = field(default_factory=dict)
 
 
@@ -349,43 +348,54 @@ class _ModelAdapter:
         return self._adapter.json_schema(ref_template="#/components/schemas/{model}")
 
 
-def _annotated(annotation: Any) -> tuple[Any, Any, tuple[Any, ...]]:
-    metadata = None
-    validators: list[Any] = []
+@dataclass(frozen=True)
+class _Validators:
+    """Pydantic validators on the value and on the whole optional annotation."""
+
+    inner: tuple[Any, ...]
+    outer: tuple[Any, ...]
+
+    @property
+    def all(self) -> tuple[Any, ...]:
+        return self.inner + self.outer
+
+    def apply(self, base: Any, nullable: bool) -> Any:
+        if self.inner:
+            base = typing.Annotated[(base, *self.inner)]
+        if nullable:
+            base = typing.Optional[base]  # noqa: UP045
+        return typing.Annotated[(base, *self.outer)] if self.outer else base
+
+
+def _annotated(annotation: Any) -> tuple[Any, Any, _Validators]:
     markers: list[Any] = []
-    while typing.get_origin(annotation) is typing.Annotated:
-        annotation, *extras = typing.get_args(annotation)
-        layer_validators: list[Any] = []
-        for item in extras:
-            if isinstance(item, (Parameter, Depends)) or _is_field_info(item):
-                markers.append(item)
-            elif _is_pydantic_validator(item):
-                layer_validators.append(item)
-            else:
-                raise ValueError(
-                    "unsupported Annotated metadata; use Bessemer parameter markers"
-                )
-        validators = layer_validators + validators
-    inner, is_opt = optional(annotation)
-    if is_opt and typing.get_origin(inner) is typing.Annotated:
-        while typing.get_origin(inner) is typing.Annotated:
-            inner, *inner_extras = typing.get_args(inner)
-            inner_validators: list[Any] = []
-            for item in inner_extras:
+
+    def unwrap(target):
+        validators = []
+        while typing.get_origin(target) is typing.Annotated:
+            target, *extras = typing.get_args(target)
+            layer = []
+            for item in extras:
                 if isinstance(item, (Parameter, Depends)) or _is_field_info(item):
                     markers.append(item)
                 elif _is_pydantic_validator(item):
-                    inner_validators.append(item)
+                    layer.append(item)
                 else:
                     raise ValueError(
                         "unsupported Annotated metadata; use Bessemer parameter markers"
                     )
-            validators = inner_validators + validators
+            validators = layer + validators
+        return target, tuple(validators)
+
+    annotation, outer = unwrap(annotation)
+    inner, is_opt = optional(annotation)
+    nested = ()
+    if is_opt and typing.get_origin(inner) is typing.Annotated:
+        inner, nested = unwrap(inner)
         annotation = inner | None
     if len(markers) > 1:
         raise ValueError("an input may declare only one parameter or dependency marker")
-    metadata = markers[0] if markers else None
-    return annotation, metadata, tuple(validators)
+    return annotation, markers[0] if markers else None, _Validators(nested, outer)
 
 
 def _callable_kind(call: Callable[..., Any]) -> str:
@@ -643,6 +653,8 @@ def _constraints(
                     multiple_of_validator.validate_python(value)
                 elif value % limit != 0:
                     raise ValueError(f"Input should be a multiple of {limit}")
+            if name in {"min_length", "max_length"} and not isinstance(value, Sized):
+                raise ValueError("Input has no length")
             if name == "min_length" and len(value) < limit:
                 raise ValueError("Input is shorter than its minimum length")
             if name == "max_length" and len(value) > limit:
@@ -699,7 +711,6 @@ class _Compiler:
         self.nullable_body: set[str] = set()
         self.input_validators: dict[str, Callable] = {}
         self.null_validators: dict[str, Callable] = {}
-        self._null_parts: dict[str, tuple[tuple[Any, ...], list[Any]]] = {}
         self.body_owner: tuple[Any, str] | None = None
         self.body_inputs: list[_BodyInput] = []
         self.body_compiled = False
@@ -730,7 +741,7 @@ class _Compiler:
             ) from error
 
     def _dependency(self, dependency: Depends, annotation: Any = _MISSING) -> int:
-        call = dependency.dependency or annotation
+        call = annotation if dependency.dependency is None else dependency.dependency
         if call is _MISSING or not callable(call):
             raise ValueError(
                 f"{self.path}: Depends requires an explicit callable dependency"
@@ -1284,9 +1295,10 @@ class _Compiler:
                     raise ValueError(
                         f"{self.path}: positional-only and variadic parameters are unsupported"
                     )
-                annotation, marker, f_validators = _annotated(
+                annotation, marker, validators = _annotated(
                     hints.get(parameter.name, _MISSING)
                 )
+                f_validators = validators.all
                 default = parameter.default
                 if isinstance(default, (Parameter, Depends)) or _is_field_info(default):
                     if marker is not None:
@@ -1320,7 +1332,7 @@ class _Compiler:
                             marker,
                             default,
                             dependency_id,
-                            f_validators,
+                            validators,
                         )
                     )
                 elif isinstance(
@@ -1345,7 +1357,7 @@ class _Compiler:
                             Depends(),
                             _MISSING,
                             dependency_id,
-                            f_validators,
+                            validators,
                         )
                     )
                 elif (
@@ -1371,7 +1383,7 @@ class _Compiler:
                             Depends(),
                             _MISSING,
                             dependency_id,
-                            f_validators,
+                            validators,
                         )
                     )
                 elif annotation is Response:
@@ -1395,12 +1407,12 @@ class _Compiler:
                             Depends(),
                             _MISSING,
                             dependency_id,
-                            f_validators,
+                            validators,
                         )
                     )
                 else:
                     prepared.append(
-                        (parameter, annotation, marker, default, None, f_validators)
+                        (parameter, annotation, marker, default, None, validators)
                     )
             node_id = -1 if handler else len(self.dependencies)
             bindings = []
@@ -1410,8 +1422,9 @@ class _Compiler:
                 marker,
                 default,
                 dependency_id,
-                f_validators,
+                validators,
             ) in prepared:
+                f_validators = validators.all
                 if isinstance(marker, Depends):
                     bindings.append(
                         Binding(
@@ -1495,7 +1508,7 @@ class _Compiler:
                     marker,
                     default,
                     call_key,
-                    f_validators,
+                    validators,
                 )
                 bindings.append(Binding(parameter.name, "input", key=key))
             kind = _callable_kind(call)
@@ -1649,11 +1662,12 @@ class _Compiler:
         marker: Parameter | None,
         default: Any,
         owner: Any,
-        f_validators: tuple[Any, ...] = (),
+        validators: _Validators,
     ) -> None:
         from .request import UploadFile
 
-        arguments = (name, key, annotation, marker, default, owner, f_validators)
+        arguments = (name, key, annotation, marker, default, owner, validators)
+        f_validators = validators.all
         annotation, nullable = optional(annotation)
         inner, many = annotation, False
         if (
@@ -1697,11 +1711,11 @@ class _Compiler:
             from pydantic import Field, TypeAdapter
 
             target_ann = (
-                typing.Annotated[(annotation, Field(strict=True), *f_validators)]
+                typing.Annotated[annotation, Field(strict=True)]
                 if marker is not None and marker.strict
-                else typing.Annotated[(annotation, *f_validators)]
+                else annotation
             )
-            f_adapter = TypeAdapter(target_ann)
+            f_adapter = TypeAdapter(validators.apply(target_ann, nullable))
             if raw_f_validator:
                 converter = f_adapter.validate_python
             else:
@@ -1834,7 +1848,7 @@ class _Compiler:
                         arguments,
                         name,
                         key,
-                        typing.Annotated[(arguments[2], *f_validators)]
+                        validators.apply(annotation, nullable)
                         if f_validators
                         else arguments[2],
                         marker,
@@ -1914,33 +1928,6 @@ class _Compiler:
                 schema = annotation_schema(annotation)
             if nullable:
                 self.nullable_body.add(key)
-                if f_validators:
-                    from pydantic import Field, TypeAdapter
-
-                    # The declared Optional annotation, so validators see None,
-                    # with the same discriminator and strictness as a value.
-                    discriminator = getattr(marker, "discriminator", None)
-                    inner = (
-                        typing.Annotated[annotation, Field(discriminator=discriminator)]
-                        if discriminator is not None
-                        else annotation
-                    )
-                    extras = (
-                        (Field(strict=True),)
-                        if marker is not None and marker.strict
-                        else ()
-                    )
-                    null_parts = (typing.Optional[inner], *extras)  # noqa: UP045
-                    null_target = typing.Annotated[(*null_parts, *f_validators)]
-                    try:
-                        self.null_validators[key] = TypeAdapter(
-                            null_target
-                        ).validate_python
-                    except Exception as error:
-                        raise ValueError(
-                            f"{self.path}: invalid body validator: {error}"
-                        ) from error
-                    self._null_parts[key] = (null_parts, f_validators)
         if not required and not has_default_factory:
             if default is None and not nullable:
                 raise ValueError(
@@ -2021,31 +2008,35 @@ class _Compiler:
             marker, constraint_primitive or primitive, schema
         )
         validator = constraint_validator
-        if constraint_validator is not None and key in self.null_validators:
-            # A validator may turn an explicit null into a value; Body()
-            # constraints still apply to it, as to any other body value.
-            if key in self.body_models or key in self.body_containers:
-                # Container constraints (such as max_length) apply to the JSON
-                # value, so check it after the before-validators and before
-                # the model or container is built, as for a sent value.
-                from pydantic import BeforeValidator, TypeAdapter
+        if source == "body" and f_validators:
+            if key in self.body_models:
+                # Check JSON length after BeforeValidator has normalized the
+                # value and before constructing a model. Use the very same
+                # adapter when a validator transforms null into a value.
+                if nullable or constraint_validator is not None:
+                    from pydantic import BeforeValidator, Field
 
-                def constrain(value: Any) -> Any:
-                    return value if value is None else constraint_validator(value)
-
-                null_parts, null_validators = self._null_parts[key]
-                self.null_validators[key] = TypeAdapter(
-                    typing.Annotated[
-                        (*null_parts, BeforeValidator(constrain), *null_validators)
-                    ]
-                ).validate_python
-            else:
-                validate_null = self.null_validators[key]
-
-                def validate_null_constrained(value: Any) -> Any:
-                    return constraint_validator(validate_null(value))
-
-                self.null_validators[key] = validate_null_constrained
+                    target = annotation
+                    if marker is not None and marker.discriminator is not None:
+                        target = typing.Annotated[
+                            target, Field(discriminator=marker.discriminator)
+                        ]
+                    if marker is not None and marker.strict:
+                        target = typing.Annotated[target, Field(strict=True)]
+                    if constraint_validator is not None:
+                        target = typing.Annotated[
+                            target, BeforeValidator(constraint_validator)
+                        ]
+                        validator = None
+                    self.body_models[key] = _ModelAdapter(
+                        validators.apply(target, nullable)
+                    )
+                if nullable:
+                    self.null_validators[key] = self.body_models[key].model_validate
+            elif nullable:
+                self.null_validators[key] = _merge_validators(
+                    f_adapter.validate_python, constraint_validator, False
+                )
         if source == "body":
             validator = _merge_validators(
                 self.input_validators.get(key), validator, nullable
@@ -2121,6 +2112,10 @@ class _Compiler:
         elif has_default_factory:
             inner_validator = validator
             factory = marker.default_factory
+            if source == "body" and key not in self.null_validators:
+                # Explicit null follows normal validation, bypassing the
+                # factory. The native binder omits an absent body instead.
+                self.null_validators[key] = inner_validator or (lambda value: value)
 
             def validate_factory(value: Any) -> Any:
                 if value is None:
@@ -2177,7 +2172,7 @@ class _Compiler:
         if constraints:
             parameter["constraints"] = constraints
         if key in self.null_validators:
-            # Absent stays absent, so only an explicit null runs validators.
+            # Preserve the difference between an absent body and JSON null.
             parameter["omit_absent"] = True
         if marker is not None:
             if marker.description is not None:
@@ -2457,13 +2452,15 @@ def compile_inputs(
 def _primitive_body_validator(annotation: Any) -> Callable[[Any], Any]:
     def validate(value: Any) -> Any:
         if annotation is float:
-            if (
-                isinstance(value, bool)
-                or not isinstance(value, (int, float))
-                or not math.isfinite(value)
-            ):
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
                 raise ValueError("Expected a finite JSON number")
-            return float(value)
+            try:
+                number = float(value)
+            except OverflowError as error:
+                raise ValueError("Expected a finite JSON number") from error
+            if not math.isfinite(number):
+                raise ValueError("Expected a finite JSON number")
+            return number
         if type(value) is not annotation:
             raise ValueError(f"Expected a JSON {annotation.__name__}")
         return value

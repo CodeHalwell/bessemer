@@ -209,6 +209,12 @@ configured resource limits inside the container, and saves its manifest and
 logs. It checks the untouched default application, native and Python HTTP,
 non-root execution, worker crash recovery, in-flight graceful shutdown, hard
 termination of a blocked loop, and container teardown after PID 1 is killed.
+During rolling reload, the fixture keeps a request on the old worker until
+the harness observes the replacement serving requests, the drain marker and
+both worker PIDs. The harness releases that request through the container's
+private tmpfs and checks the old worker's response and request tag. Both
+the hold and the supervisor's grace period are bounded. The final shutdown
+test uses a separate in-flight request.
 Qualification fixtures are mounted read-only for tests and are not included in
 the runtime image. Its generated manifest is the evidence for the tested image;
 the presence of the harness alone does not establish a pass.

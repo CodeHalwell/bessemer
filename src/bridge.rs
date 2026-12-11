@@ -9,7 +9,10 @@
 //! waiting Tokio future. Cancellation requests travel the same queue.
 
 use crate::conversion::Argument;
-use crate::{Admission, RequestMetadata, ResponseError, capacity_response, decode_response, error};
+use crate::{
+    Admission, RequestMetadata, ResponseError, ResponseMode, capacity_response, decode_response,
+    error,
+};
 use axum::{
     body::Body,
     http::{HeaderMap, HeaderValue, StatusCode, header},
@@ -68,7 +71,7 @@ pub(crate) fn hurry_threshold(max_in_flight: usize) -> usize {
 pub(crate) struct Pending {
     pub(crate) sender: oneshot::Sender<Reply>,
     pub(crate) admission: Admission,
-    pub(crate) head: bool,
+    pub(crate) mode: ResponseMode,
     pub(crate) route_id: usize,
     pub(crate) max_response_size: usize,
     pub(crate) response_bytes: crate::budget::ByteBudget,
@@ -194,7 +197,7 @@ impl Pending {
         result: PyResult<Bound<'_, PyAny>>,
         deferred: Option<(Py<PyAny>, Vec<Py<PyAny>>)>,
     ) -> Option<Settled> {
-        if !self.head
+        if matches!(self.mode, ResponseMode::Full)
             && let Ok(value) = &result
             && let Some((status, body, headers)) =
                 plain_json_envelope(value, JSON_REPLY_COPY_LIMIT.min(self.max_response_size))
@@ -204,7 +207,7 @@ impl Pending {
         let Pending {
             sender,
             admission,
-            head,
+            mode,
             route_id,
             max_response_size,
             response_bytes,
@@ -219,7 +222,7 @@ impl Pending {
                     &value,
                     max_response_size,
                     &response_bytes,
-                    head,
+                    mode,
                     &mut admission,
                 )
                 && deferred.is_some()
@@ -237,7 +240,7 @@ impl Pending {
                 &value,
                 max_response_size,
                 &response_bytes,
-                head,
+                mode,
                 &mut admission,
             )
         });
@@ -286,7 +289,7 @@ impl Pending {
         if self.sender.is_closed() {
             return None;
         }
-        let direct = !self.head
+        let direct = matches!(self.mode, ResponseMode::Full)
             && !body.is_empty()
             && body.len() <= self.max_response_size
             && !matches!(status, 204 | 205 | 304);
@@ -317,7 +320,7 @@ impl Pending {
                 body,
                 self.max_response_size,
                 &self.response_bytes,
-                self.head,
+                self.mode,
             ),
             self.route_id,
         );
@@ -444,7 +447,7 @@ fn json_response(
     body: Vec<u8>,
     max_bytes: usize,
     budget: &crate::budget::ByteBudget,
-    head: bool,
+    mode: ResponseMode,
 ) -> Result<Response, ResponseError> {
     let status = StatusCode::from_u16(status)
         .ok()
@@ -464,7 +467,7 @@ fn json_response(
         );
         body
     };
-    let body = if head {
+    let body = if mode.omit_body(&headers, body.len()) {
         if !body.is_empty() {
             crate::set_head_length(&mut headers, body.len());
         }
@@ -1430,7 +1433,7 @@ mod tests {
             Pending {
                 sender,
                 admission,
-                head: false,
+                mode: ResponseMode::Full,
                 route_id: 0,
                 max_response_size: 64,
                 response_bytes: crate::budget::ByteBudget::new(64),

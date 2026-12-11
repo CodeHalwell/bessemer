@@ -1,5 +1,9 @@
 # Releasing
 
+Check the [candidate evidence index](release-evidence.md) for tested
+artifacts and open gates. Record fresh hashes when the source, version or
+build environment changes.
+
 Releases are cut from `main` by merging a version bump. When a push to `main`
 carries a package version that has no `v` tag yet, the
 [release workflow](../.github/workflows/release.yml) builds and tests the artifacts, reserves the tag on the tested commit,
@@ -73,9 +77,20 @@ On a new version, the workflow:
    the artifacts, `SHA256SUMS` and the changelog section. The tag is created
    with the workflow's own token, so it does not start a second release run.
 
-If publication fails after the tag is reserved, use **Re-run failed jobs**
-on the original run. It retains the tested commit and built distributions.
-A completed PyPI upload stays complete when retrying the GitHub release.
+If publication fails after the tag is reserved, check the files already on
+PyPI for that exact version before retrying. Keep the original run's
+artifacts and verify the tag still points to its tested commit.
+
+- If no files reached PyPI, use **Re-run failed jobs** on the original run.
+- If some files reached PyPI, compare every published filename and SHA-256
+  from the PyPI version JSON with the original artifacts. Stop and investigate
+  any unexpected file or digest mismatch. A full retry can fail on an
+  immutable filename. Use a reviewed recovery run with the same protected
+  publishing environment and attestations to upload only missing files from
+  those original artifacts. Recheck the complete file set before creating
+  the GitHub release. Never rebuild the missing files under the same version.
+- If PyPI publication completed and only the GitHub release job failed,
+  rerun that failed job on the original run. It reuses the tested files.
 
 There is no tag to push. A hand-pushed tag is only needed to release a commit
 that is not the tip of `main`; push it before the version reaches `main`, and

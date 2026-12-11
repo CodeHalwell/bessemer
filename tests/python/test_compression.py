@@ -185,6 +185,62 @@ class CompressionTests(unittest.TestCase):
                     get.headers.get("content-encoding"),
                 )
 
+    def test_head_uses_the_actual_buffered_get_representation(self):
+        app = App(compression=Compression(min_size=1))
+        app.health("/healthz")
+        data = random.Random(41).randbytes(32 * 1024)
+
+        @app.get("/param/{n}")
+        def param(n: int):
+            return PlainTextResponse("abc", headers={"etag": '"status"'})
+
+        @app.get("/incompressible")
+        async def incompressible():
+            return Response(data, media_type="text/plain", headers={"etag": '"data"'})
+
+        @app.get("/tiny-json")
+        async def tiny_json():
+            return {"a": 1}
+
+        with TestClient(app) as client:
+            for path in ("/param/3", "/incompressible", "/tiny-json", "/healthz"):
+                for coding in ("gzip", "br"):
+                    with self.subTest(path=path, coding=coding):
+                        headers = {"accept-encoding": coding}
+                        full = client.get(path, headers=headers)
+                        head = client.head(path, headers=headers)
+                        self.assertEqual(
+                            (full.status_code, head.status_code), (200, 200)
+                        )
+                        self.assertEqual(head.content, b"")
+                        self.assertNotIn("content-encoding", full.headers)
+                        for name in (
+                            "etag",
+                            "content-encoding",
+                            "content-length",
+                            "vary",
+                        ):
+                            self.assertEqual(
+                                head.headers.get(name), full.headers.get(name), name
+                            )
+
+    def test_head_validation_error_keeps_the_get_length(self):
+        app = App(compression=Compression(min_size=512))
+
+        @app.get("/param/{n}")
+        async def param(n: int):
+            return n
+
+        with TestClient(app) as client:
+            for coding in ("identity", "gzip"):
+                headers = {"accept-encoding": coding}
+                full = client.get("/param/notnum", headers=headers)
+                head = client.head("/param/notnum", headers=headers)
+                self.assertEqual(full.status_code, 422)
+                self.assertEqual((head.status_code, head.content), (422, b""))
+                self.assertNotIn("content-encoding", head.headers)
+                self.assertEqual(head.headers["content-length"], str(len(full.content)))
+
     def test_streaming_head_omits_unknown_compressed_length(self):
         for path in ("/stream", "/events"):
             with self.subTest(path=path):
@@ -253,6 +309,12 @@ class CompressedFileValidatorTests(unittest.TestCase):
         async def download():
             return FileResponse(cls.path, media_type="text/plain")
 
+        @app.get("/custom-tag")
+        async def tagged():
+            return FileResponse(
+                cls.path, media_type="text/plain", headers={"etag": '"status,1"'}
+            )
+
         @app.get("/download/{name}")
         async def download_unprofitable(name: str):
             return FileResponse(os.path.join(cls.root, name), media_type="text/plain")
@@ -264,6 +326,31 @@ class CompressedFileValidatorTests(unittest.TestCase):
     def tearDownClass(cls):
         cls.client.close()
         shutil.rmtree(cls.root)
+
+    def test_revalidation_preserves_quoted_commas_and_multiple_field_lines(self):
+        for path in ("/static/notes.txt", "/custom-tag"):
+            for coding in ("identity", "gzip"):
+                with self.subTest(path=path, coding=coding):
+                    headers = [("accept-encoding", coding)]
+                    full = self.client.get(path, headers=headers)
+                    tag = full.headers["etag"]
+                    if path == "/custom-tag":
+                        self.assertEqual(tag.removeprefix("W/"), '"status,1"')
+                    other = [("if-none-match", '"other,*,value"')]
+                    no_match = self.client.get(path, headers=headers + other)
+                    self.assertEqual(no_match.status_code, 200)
+                    for conditions in (
+                        [("if-none-match", tag)],
+                        [*other, ("if-none-match", f'"old", {tag}')],
+                    ):
+                        for method in ("GET", "HEAD"):
+                            cached = self.client.request(
+                                method, path, headers=headers + conditions
+                            )
+                            self.assertEqual(
+                                (cached.status_code, cached.content), (304, b"")
+                            )
+                            self.assertEqual(cached.headers["etag"], tag)
 
     def test_revalidating_the_compressed_variant_keeps_its_weak_tag_and_vary(self):
         for path in ("/static/notes.txt", "/download"):

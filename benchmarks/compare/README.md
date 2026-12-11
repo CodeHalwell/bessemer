@@ -86,7 +86,9 @@ above.
   including drain time. Status/error distributions and the warmup result are
   retained, with an explicit marker when `--warmup 0` skips warmup.
 - The standalone summary and CI base/head summary compare only successful
-  throughput from complete, matching rounds. Errors, non-200 replies, failed
+  throughput from complete, matching rounds. The mode, client CPU selection,
+  duration, warmup and connection count for the route must agree. Differences
+  in unrelated routes do not disqualify a pair. Errors, non-200 replies, failed
   warmup, a client-bound load generator or missing CPU/correctness observations
   withhold the comparison and state why. Old files still load, but checks they
   did not record stay unavailable. Unqualified diagnostic rates carry `†`;

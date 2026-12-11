@@ -13,7 +13,7 @@ import time
 import unittest
 from unittest.mock import patch
 
-from bessemer import App
+from bessemer import App, HTTPException
 from bessemer.executors import ProcessPoolExecutor, ThreadPoolExecutor
 from bessemer.testclient import TestClient
 
@@ -26,6 +26,22 @@ def add(value, *, increment=1):
 
 def whereabouts():
     return os.getpid()
+
+
+def reject():
+    raise HTTPException(
+        404, {"error": "not found"}, headers=[("X-Cpu", "one"), ("X-Cpu", "two")]
+    )
+
+
+def cpu_app(executor=None):
+    app = App(executor=executor)
+
+    @app.get("/cpu")
+    async def cpu():
+        return {"answer": await app.run_cpu(abs, -123)}
+
+    return app
 
 
 def fetch(client, path):
@@ -49,6 +65,40 @@ class ObservedPool(ThreadPoolExecutor):
 
 
 class CPUHttpTests(unittest.TestCase):
+    def test_http_exception_preserves_the_default_process_pool(self):
+        app = cpu_app()
+
+        @app.get("/reject")
+        async def reject_request():
+            return await app.run_cpu(reject)
+
+        with TestClient(app) as client:
+            rejection = client.get("/reject")
+            pool = app._cpu_offload.executor.pool
+            following = client.get("/cpu")
+            self.assertEqual(rejection.status_code, 404, rejection.text)
+            self.assertEqual(rejection.json(), {"detail": {"error": "not found"}})
+            self.assertEqual(rejection.headers.get_all("X-Cpu"), ["one", "two"])
+            self.assertEqual(following.status_code, 200, following.text)
+            self.assertEqual(following.json(), {"answer": 123})
+            self.assertIsNotNone(pool)
+            self.assertIs(app._cpu_offload.executor.pool, pool)
+
+    def test_two_event_loops_drain_cpu_executors_cleanly(self):
+        for backend in ("process", "thread"):
+            with self.subTest(backend=backend):
+                executor = (
+                    ThreadPoolExecutor(max_workers=1) if backend == "thread" else None
+                )
+                app = cpu_app(executor)
+                with TestClient(app, server_options={"loops": 2}) as client:
+                    result = client.get("/cpu")
+                    self.assertEqual(result.status_code, 200, result.text)
+                    self.assertEqual(result.json(), {"answer": 123})
+                    pool = app._cpu_offload.executor
+                self.assertTrue(pool.closed)
+                self.assertFalse(pool.pending)
+
     def test_run_cpu_without_an_executor_leaves_the_worker_process(self):
         # On every interpreter, free-threaded ones included: see
         # `automatic_executor`.

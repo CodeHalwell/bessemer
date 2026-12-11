@@ -173,6 +173,53 @@ class SummariseTests(unittest.TestCase):
         self.assertIn("+100.0%", text)
         self.assertNotIn("withheld |", text)
 
+    def test_different_load_or_execution_settings_withhold_changes(self):
+        settings = {
+            "rounds": 1,
+            "connections": 16,
+            "duration": 10,
+            "warmup": 10,
+            "client_cpus": "0-3",
+        }
+        meta = {"mode": "two-machine", "settings": settings}
+        for key, replacement in (
+            ("connections", 256),
+            ("duration", 30),
+            ("warmup", 0),
+            ("client_cpus", "0-7"),
+            ("mode", "same-host"),
+        ):
+            with self.subTest(key=key):
+                other = (
+                    meta | {"mode": replacement}
+                    if key == "mode"
+                    else meta | {"settings": settings | {key: replacement}}
+                )
+                report = summarise.comparison(
+                    meta, [healthy_sample(rate=100)], other, [healthy_sample(rate=200)]
+                )
+                self.assertIn(f"withheld | unmatched {key}", report)
+                self.assertNotIn("+100.0%", report)
+
+    def test_load_comparison_uses_effective_connections_for_each_route(self):
+        base = {"settings": {"connections": 16}}
+        head = {"settings": {"connections": 64, "route_connections": {"json": 16}}}
+        samples = [healthy_sample(route=route) for route in ("json", "items")]
+        report = summarise.comparison(base, samples, head, samples)
+        self.assertIn("json | 100,000 | 100,000 | +0.0% | qualified", report)
+        self.assertIn(
+            "items | 100,000 | 100,000 | withheld | unmatched connections", report
+        )
+
+    def test_observed_load_or_warmup_must_match_in_every_round(self):
+        base = [healthy_sample(round=i) for i in range(2)]
+        for change in ({"connections": 16}, {"warmup": {"skipped": True}}):
+            with self.subTest(change=change):
+                head = [base[0], base[1] | change]
+                report = summarise.comparison({}, base, {}, head)
+                self.assertIn("withheld | unmatched", report)
+                self.assertNotIn("+0.0%", report)
+
     def test_invalid_round_types_withhold_without_hashing(self):
         meta = {"settings": {"rounds": 1}}
         for value in ([], {}, None, True, -1):
@@ -200,6 +247,7 @@ class SummariseTests(unittest.TestCase):
             {"samples": None},
             {"samples": [{}]},
             {"meta": None, "samples": []},
+            {"meta": {"settings": {"route_connections": []}}, "samples": []},
         ):
             with self.subTest(value=value), tempfile.TemporaryDirectory() as directory:
                 path = Path(directory) / "results.json"

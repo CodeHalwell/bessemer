@@ -235,6 +235,12 @@ class HTTPException(Exception):
         self.detail = detail
         self.headers = Headers(headers)
 
+    def __reduce__(self):
+        # Process workers pickle raised exceptions. Our args hold the display
+        # message, not the constructor arguments. Preserve them alongside the
+        # full state without calling a subclass's potentially different init.
+        return Exception.__new__, (type(self), *self.args), vars(self)
+
 
 class Response:
     """A buffered byte response. Framing headers are managed by the Rust runtime.
@@ -856,22 +862,35 @@ class _AsyncEvents:
 class _SyncEvents:
     """The synchronous counterpart of ``_AsyncEvents``."""
 
-    __slots__ = ("_closed", "_iterator")
+    __slots__ = ("_closed", "_iterator", "_source")
 
     def __init__(self, content) -> None:
-        self._iterator = iter(content)
+        # Defer user code to the stream's handler thread and context.
+        if not hasattr(type(content), "__iter__") and not hasattr(
+            type(content), "__getitem__"
+        ):
+            raise TypeError("EventSourceResponse content must be iterable")
+        self._source = content
+        self._iterator = None
         self._closed = False
 
     def __iter__(self):
+        if self._iterator is None:
+            self._iterator = iter(self._source)
+            self._source = None
         return self
 
     def __next__(self) -> bytes:
+        if self._iterator is None:
+            iter(self)
         return _event_bytes(next(self._iterator))
 
     def close(self) -> None:
         if self._closed:
             return
         self._closed = True
+        if self._iterator is None:
+            iter(self)
         close = getattr(self._iterator, "close", None)
         if close is not None:
             close()

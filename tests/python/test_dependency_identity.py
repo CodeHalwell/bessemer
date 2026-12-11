@@ -46,6 +46,23 @@ class Database:
 
 
 class DependencyIdentityTests(unittest.TestCase):
+    def test_explicit_falsey_dependency_beats_inferred_constructor(self):
+        class Provider:
+            def __bool__(self):
+                return False
+
+            def __call__(self):
+                return Database("explicit dependency")
+
+        app = App()
+
+        @app.get("/")
+        async def route(service: Database = Depends(Provider())):
+            return service.name
+
+        with TestClient(app) as client:
+            self.assertEqual(client.get("/").json(), "explicit dependency")
+
     def test_a_bound_method_written_twice_is_one_request_dependency(self):
         primary = Database("primary")
         replica = Database("replica")

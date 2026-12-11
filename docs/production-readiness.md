@@ -40,6 +40,50 @@ Python application routes remain Tier 2. Native health, static documentation and
 native control rejections do not execute a Python handler. The specified Tier 1
 batching/native coroutine path and its performance targets are not qualified.
 
+## 11 December 2026 follow-up to the RC13 review
+
+The fixes first tested on `d433f4b` have been rebased onto the 1.0.0
+release (`1d199e9`). The local results below describe the original
+RC13-based test builds. See the
+[candidate evidence index](release-evidence.md) for artifacts and open gates,
+and the [request lifecycle](request-lifecycle.md) for the ownership of cancellation,
+dependency exits, delivery and retained response bytes.
+
+| Area | Regression coverage |
+| --- | --- |
+| Delivery | Direct, buffered and streaming HTTP/1 writers flush within the send deadline. Tests exercise TLS backpressure, a failed flush and ordinary responses to declined upgrades. Deferred work depends on local transport completion. |
+| Cleanup | A separate executor with up to eight threads runs synchronous generator exits. Tests cover saturated pools, cancellation, falsey exceptions, child-task context and replacement of an unused stream with and without queued work. Blocking user code still needs its own timeouts. |
+| CPU work | HTTP exception reconstruction preserves response fields across process boundaries. Multi-loop shutdown waits for CPU work while the executors it needs are still available. |
+| Middleware and streams | Tests cover cancelled ASGI producers, synchronous iterator construction and cleanup in a shared context off the loop, and HTTPS simulation through nested mounts. |
+| Binding | Differential tests use Pydantic to check optional validator placement. Other cases cover explicit null with a factory, transformed length limits, float overflow and falsey providers. |
+| HTTP metadata | Tests compare HEAD with GET for validation failures and compressed responses, account for compression scratch space and match quoted commas and repeated ETag fields. |
+| Qualification | Linux CI requires the HTTP/2 client. The Linux 3.13 check installs FastAPI and multipart support. The benchmark summary checks matching settings. Callgrind resets and dumps counters on the selected worker using `vgdb`. |
+
+Both development and optimized CPython 3.12 wheels passed the eight external
+review reproductions. The optimized wheel delivered all 65,536 bytes to both
+TLS clients. With Pydantic 2.10.6 the installed optimized wheel passed 168
+focused repository tests and six additional validation cases.
+
+The installed 3.12 wheel passed `scripts/check.sh` with native, Redis and
+AG-UI coverage required. Rust passed 450 tests with two ignored. Python
+passed 1,331 tests with eight conditional skips. All 95 benchmark tests
+passed. CPython 3.13, 3.14 and free-threaded 3.14 each passed the focused
+154-test run. See the index for additional loop and cleanup checks.
+
+The optimized wheel passed a ten-minute two-worker soak with 60,002
+requests and no unexpected errors. A separate SIGKILL exercise lost six
+requests and observed recovery after 1.84 seconds. The runtime image passed
+all five scenarios at both 256 and 512 MiB. The reload probe now signals
+the old request to finish after observing overlapping workers, avoiding a
+race between a fixed sleep and the Docker process census. The rolling
+reload checks still require the original worker to finish that request.
+The production image passed 13 HTTP and configuration checks and the
+ten-minute low-rate soak with 597 completed requests and zero errors.
+
+Qualification of the next patch release remains open. Native health remains Tier 0
+and Python routes remain Tier 2. Same-host tests cannot establish the formal
+M0 throughput or tail-latency targets.
+
 ## 9 December 2026: the 1.0.0 release
 
 Bessemer 1.0.0 is RC14 with the version, package metadata and documentation

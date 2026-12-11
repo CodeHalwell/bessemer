@@ -965,6 +965,9 @@ async fn write_json(
         let mut chained = Buf::chain(&out[..], &body[..]);
         prompt(stream.write_all_buf(&mut chained), &mut stalled).await?;
     }
+    // TLS can accept all plaintext while ciphertext is still waiting to
+    // leave. Reading the next request will not drain that buffer.
+    prompt(stream.flush(), &mut stalled).await?;
     stream.reset_rate();
     // As in `write_parts`: a reply written without waiting leaves its clock
     // reading for the next header wait.
@@ -1028,10 +1031,11 @@ async fn pump_body(
     }
     if expect_continue
         && buffer.is_empty()
-        && stream
+        && (stream
             .write_all(b"HTTP/1.1 100 Continue\r\n\r\n")
             .await
             .is_err()
+            || stream.flush().await.is_err())
     {
         return false;
     }
@@ -1702,6 +1706,7 @@ async fn write_parts(
     let send_body = !is_head && (can_chunk || encoding == Encoding::Length);
     if !send_body || encoding == Encoding::None {
         prompt(stream.write_all(out), &mut stalled).await?;
+        prompt(stream.flush(), &mut stalled).await?;
         WRITTEN_AT.set(date_read.filter(|_| !stalled));
         return Ok(if keep_alive {
             Next::KeepAlive
@@ -1752,6 +1757,7 @@ async fn write_parts(
             finish_body(out, &encoding, remaining)?;
             prompt(stream.write_all(out), &mut stalled).await?;
         }
+        prompt(stream.flush(), &mut stalled).await?;
         WRITTEN_AT.set(date_read.filter(|_| !stalled));
         drop(first);
         drop(frames);
@@ -1769,6 +1775,7 @@ async fn write_parts(
             }
         } else {
             stream.write_all(out).await?;
+            stream.flush_frame().await?;
             out.clear();
         }
         while let Some(frame) = body.frame().await {
@@ -1790,6 +1797,7 @@ async fn write_parts(
                     }
                     *left -= data.len() as u64;
                     stream.write_all(&data).await?;
+                    stream.flush_frame().await?;
                     continue;
                 }
                 // Frames, and the end, that are already there go out in the
@@ -1815,6 +1823,7 @@ async fn write_parts(
         finish_body(out, &encoding, remaining)?;
         if !out.is_empty() {
             stream.write_all(out).await?;
+            stream.flush().await?;
         }
     }
     Ok(if keep_alive && encoding != Encoding::CloseDelimited {
@@ -1867,6 +1876,7 @@ async fn write_ready_frames(
             };
             let mut batch = Buf::chain(&out[..], &data[..]).chain(suffix);
             stream.write_all_buf(&mut batch).await?;
+            stream.flush_frame().await?;
             out.clear();
             return Ok(false);
         }
@@ -1878,6 +1888,7 @@ async fn write_ready_frames(
         }
     };
     stream.write_all(out).await?;
+    stream.flush_frame().await?;
     out.clear();
     drop((first, more));
     ended
@@ -1966,9 +1977,9 @@ fn write_hex(out: &mut Vec<u8>, mut value: usize) {
 /// would need at the floor. Immediately accepted writes add byte credit without
 /// resetting that accounting: more response frames may already be ready.
 /// Time the application spends producing the response is not counted, and
-/// neither is a flush or a shutdown, which report no bytes; every transport
-/// here bounds what it buffers, so those cover a bounded tail and keep the
-/// idle rule. The HTTP/1 writer resets the accounting between responses.
+/// neither is a final flush or shutdown, which covers a bounded tail and
+/// keeps the idle rule. Flushes between streaming frames count as part of
+/// each write. The HTTP/1 writer resets the accounting between responses.
 /// HTTP/2 applies a separate floor to each stream and keeps the socket's
 /// existing write-burst accounting for headers and multiplexed writes.
 pub(crate) struct SendDeadline<S> {
@@ -2092,6 +2103,19 @@ impl<S> SendDeadline<S> {
     /// A response boundary, after all of the previous response's writes.
     fn reset_rate(&mut self) {
         self.slow = None;
+    }
+
+    /// Send each batch before awaiting the next producer step. Repeated
+    /// flushes can be where a buffered transport spends all its time waiting
+    /// for a reader, so apply the write floor without crediting bytes twice.
+    async fn flush_frame(&mut self) -> io::Result<()>
+    where
+        S: AsyncWrite + Unpin,
+    {
+        std::future::poll_fn(|cx| {
+            self.poll_send(cx, || Some(0), |()| 0, |stream, cx| stream.poll_flush(cx))
+        })
+        .await
     }
 
     fn record_taken(&mut self, taken: usize, offered: impl FnOnce() -> Option<usize>) {
@@ -3181,6 +3205,26 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn streaming_flushes_share_the_response_send_floor() {
+        let draining = Draining {
+            left: 1,
+            delay: Duration::from_millis(80),
+        };
+        let mut stream = SendDeadline::new(draining, Duration::from_millis(100)).at_least(1000);
+        stream.write_all(b"first").await.unwrap();
+        stream.flush_frame().await.unwrap();
+        // Only the flushes block. The previous one spent 80 ms and the
+        // next ten bytes earn 10 ms, leaving 30 ms of the response budget.
+        stream.stream.left = 2;
+        stream.write_all(b"0123456789").await.unwrap();
+        let began = Instant::now();
+        let error = stream.flush_frame().await.unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        assert!(error.to_string().contains("too slowly"), "{error}");
+        assert_eq!(began.elapsed(), Duration::from_millis(30));
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn the_deadline_firing_is_not_progress() {
         // A stream that never wakes: the only wake is the deadline's own,
         // which once restarted the idle clock and doubled the wait.
@@ -3719,11 +3763,11 @@ mod tests {
             .join("\n")
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn compact_json_reports_delivery_and_abandonment_to_background_work() {
         use pyo3::prelude::*;
         Python::initialize();
-        for delivered in [true, false] {
+        for (delivered, stalled_flush) in [(true, false), (false, false), (false, true)] {
             let (json, events) = Python::attach(|py| {
                 let module = PyModule::from_code(
                     py,
@@ -3742,6 +3786,25 @@ mod tests {
             Python::attach(|py| assert_eq!(events.bind(py).len().unwrap(), 0));
             if delivered {
                 written_json(json, &DirectHeaders::default()).await;
+            } else if stalled_flush {
+                // The transport accepts every plaintext byte but the final
+                // flush times out. The task must still observe abandonment.
+                let mut server = SendDeadline::new(
+                    Draining {
+                        left: 100,
+                        delay: Duration::from_secs(60),
+                    },
+                    Duration::from_secs(1),
+                );
+                let result = write_json(
+                    &mut server,
+                    json,
+                    &DirectHeaders::default(),
+                    true,
+                    &mut Vec::new(),
+                )
+                .await;
+                assert!(matches!(result, Err(error) if error.kind() == io::ErrorKind::TimedOut));
             } else {
                 let (client, server) = tokio::io::duplex(1 << 16);
                 let mut server = timed(server);
