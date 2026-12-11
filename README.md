@@ -28,11 +28,11 @@ async def get_item(item_id: int, quantity: int = Query(1, ge=1, le=100)):
 ```
 
 Start the server from the same directory with `uvx`. This pins
-Bessemer 1.0.0 and uses standard CPython 3.13.
+Bessemer 1.0.1 and uses standard CPython 3.13.
 [Install uv](https://docs.astral.sh/uv/getting-started/installation/)
 
 ```sh
-uvx --python 3.13 --from 'bessemer==1.0.0' bessemer run app:app \
+uvx --python 3.13 --from 'bessemer==1.0.1' bessemer run app:app \
   --host 127.0.0.1 --port 8000 --workers 1
 ```
 
@@ -53,9 +53,9 @@ runtime serves `/healthz` directly in Rust. [Application API](https://github.com
 
 ## Performance
 
-Bessemer 1.0.0 is built from the same runtime source as the RC14 release
-candidate. These figures were measured on the published RC14 wheels and have
-not been repeated on the 1.0.0 wheels.
+The results below describe the published RC14 wheels. Bessemer 1.0.1
+changes HTTP delivery, cleanup and validation. Its performance has yet to
+be measured on the same infrastructure.
 
 We ran the published Bessemer RC14 and RC13 Linux x86-64 wheels alongside
 FastAPI 0.165.0 with Uvicorn, uvloop and httptools. All three used the same GCP
@@ -151,7 +151,7 @@ Linux x86-64 is the qualified production platform. Published wheels cover
 CPython 3.12–3.14 and 3.14t on Linux x86-64, and CPython 3.12–3.13 on
 macOS arm64 and x86-64 and Windows x86-64. Bessemer 1.0 freezes the public
 API for 1.x, and later 1.x releases only add to it. Source builds require Rust
-1.92 or newer. [PyPI release files](https://pypi.org/project/bessemer/1.0.0/) ·
+1.92 or newer. [PyPI release files](https://pypi.org/project/bessemer/1.0.1/) ·
 [Production readiness](https://github.com/CodeHalwell/bessemer/blob/main/docs/production-readiness.md)
 
 ## Documentation

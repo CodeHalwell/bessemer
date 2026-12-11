@@ -1,8 +1,8 @@
 # Container deployment
 
-The images package Bessemer's current alpha runtime and examples. Their tests
-qualify container behavior; they do not close the formal performance, 24-hour
-soak or supported-platform gates in [production readiness](production-readiness.md).
+The images package Bessemer 1.0.1 and the example applications. See
+[production readiness](production-readiness.md) for the scope of container tests
+and the separate performance, 24-hour soak and platform requirements.
 The recipes below target CPython 3.12 on Linux x86_64. Nothing is deployed by
 building an image or preparing these manifests.
 
@@ -16,9 +16,9 @@ is a read-only demonstration; replace its catalog and host allowlist with your
 application's configuration before using it as a service.
 
 ```sh
-python3 deploy/build_image.py --target runtime --image bessemer:runtime-1.0.0 \
+python3 deploy/build_image.py --target runtime --image bessemer:runtime-1.0.1 \
   --output work/container-runtime
-python3 deploy/build_image.py --target production --image bessemer:production-1.0.0 \
+python3 deploy/build_image.py --target production --image bessemer:production-1.0.1 \
   --output work/container-production
 ```
 
@@ -54,8 +54,8 @@ mounted only in networked build steps and is not copied into an image layer.
 Outside that environment, normal Docker builds can omit the secret:
 
 ```sh
-docker build --platform linux/amd64 --target runtime -t bessemer:runtime-1.0.0 .
-docker build --platform linux/amd64 --target production -t bessemer:production-1.0.0 .
+docker build --platform linux/amd64 --target runtime -t bessemer:runtime-1.0.1 .
+docker build --platform linux/amd64 --target production -t bessemer:production-1.0.1 .
 ```
 
 The container CI workflow also retains the tested image binaries in the
@@ -95,7 +95,7 @@ docker run --rm --name bessemer \
   --read-only --tmpfs /tmp:rw,noexec,nosuid,nodev,size=16m \
   --cap-drop ALL --security-opt no-new-privileges:true \
   --stop-timeout 25 -p 127.0.0.1:8000:8000 \
-  bessemer:runtime-1.0.0
+  bessemer:runtime-1.0.1
 ```
 
 The image health check probes native `/healthz` on loopback without using HTTP
@@ -200,8 +200,8 @@ per replica.
 ## Qualification
 
 ```sh
-python3 tests/deploy/qualify_container.py --image bessemer:runtime-1.0.0 \
-  --expected-version 1.0.0 --output work/container-tests
+python3 tests/deploy/qualify_container.py --image bessemer:runtime-1.0.1 \
+  --expected-version 1.0.1 --output work/container-tests
 ```
 
 The harness pins each run to the inspected immutable image ID, checks the
@@ -258,7 +258,7 @@ the build record and a fresh output directory:
 ```sh
 python3 tests/deploy/qualify_production.py \
   --image "$(cat work/container-production/image-id.txt)" \
-  --expected-version 1.0.0 --soak-duration 7200 \
+  --expected-version 1.0.1 --soak-duration 7200 \
   --output work/container-production-soak
 ```
 

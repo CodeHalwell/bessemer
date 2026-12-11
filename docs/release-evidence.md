@@ -1,11 +1,42 @@
 # Candidate evidence
 
+## 11 December 2026 local 1.0.1 builds
+
+The fixes in [PR #163](https://github.com/CodeHalwell/bessemer/pull/163)
+apply to the 1.0.0 codebase. A separate build with version 1.0.1 passed
+the tag consistency and release notes checks. These are local Linux
+x86-64 test artifacts. Publication requires the release workflow's own
+source distribution and wheels.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| CPython 3.12.14, manylinux 2.34 | `355218939b4cf8bb16338d0d263fd3e065b3938942c52fc4f05731133823f159` |
+| Source distribution | `8067f5397331e92696237112eedafb8ebfa4375d1dfc0017e910cda8922baff2` |
+| Docker build inputs | `3da1c3f738f0c16f5f183e7ee0c518c11b74a9b8bd0cc853bc9037758581e6de` |
+| Runtime image | `602b18792eb4a9757afed051fcb7fb45456940dc4cba13e0c19a0227eb9ae2f5` |
+| Production image | `0b471b42b55cd3a7926c5ec5e25b5ddb3e58624bdcf5e9301aef6fb20740ca0d` |
+
+- Both the PR wheel and the 1.0.1 wheel passed the eight original regression
+  scripts and the installed-package checks. Each run passed 450 Rust tests,
+  1,331 Python tests and 95 benchmark tests. Two Rust microbenchmarks were
+  ignored and eight conditional Python checks were skipped.
+- A clean 1.0.1 source install loaded the extension and served native health
+  and Python JSON. The 1.0.1 wheel handled 60,003 requests in ten minutes
+  with no unexpected errors. Resident memory fell by 0.48 MiB after a 150-second
+  warm-up, within the 8 MiB limit for this test.
+- The 1.0.1 runtime image passed all five scenarios at 256 and 512 MiB.
+  The production image passed 13 HTTP and configuration checks. It completed
+  598 of 600 scheduled requests in ten minutes with zero errors.
+- The release dry run on the fixes uses version 1.0.0. Repeat it on the final
+  1.0.1 release commit. Long-duration and dedicated performance testing
+  remain open.
+
 ## 11 December 2026 review builds before the rebase
 
 These historical artifacts contain the working-tree changes on top
 of `d433f4b8e2d29d38df63f89eb832e779de7f2abc` and still identify as
 `1.0.0rc13`. These hashes apply only to the review builds. The fixes were later
-rebased onto the tagged 1.0.0 release. The next patch needs its own checks.
+rebased onto the tagged 1.0.0 release. The 1.0.1 results are recorded above.
 
 The Linux x86-64 wheels below were built with Rust 1.92.0, locked Cargo
 dependencies, Maturin 1.16.0 and the release profile. Their platform tag
@@ -25,7 +56,7 @@ context only.
 | Runtime image | `447291477a0be3281040809bbd3976d123862538380d2913f6dd075183aad2dd` |
 | Production image | `a9c9ee6d4cfca487fccc2442315a8cf22885c96d98b11ea24ca8024eb6f5ac84` |
 
-## Checks and limits
+### Checks and limits
 
 | Check | Outcome |
 | --- | --- |
@@ -46,7 +77,7 @@ Redis from the test runner. The full optimized rerun above used the current
 wheel and restored the Redis path. No assertions or runtime timeouts were
 relaxed.
 
-## Performance evidence
+### Performance evidence
 
 These were shared-host diagnostics. The original M0 binary ran five
 60-second samples per mode after warm-up. The Rust sample spread was
