@@ -9,13 +9,14 @@ import math
 import os
 import re
 import sys
-import types
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
+from .datastructures import State
+from .limits import body_limit, checked_form_limits, first_limit
 from .params import Depends
 from .responses import (
     HTTPException,
@@ -34,7 +35,9 @@ from .schema import (
 )
 
 _MISSING = inspect.Parameter.empty
-_METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"})
+_METHODS = frozenset(
+    {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "TRACE", "QUERY"}
+)
 # A placeholder, ``{name}`` or Starlette's ``{name:converter}``. The first group
 # is the name; ``_CONVERTER`` reads the converter.
 _PARAMETER = re.compile(r"\{([a-zA-Z_][a-zA-Z_0-9]*)(?::[^{}/]*)?\}")
@@ -43,7 +46,16 @@ _CONVERTER = re.compile(r"\{([a-zA-Z_][a-zA-Z_0-9]*)(?::([^{}/]*))?\}")
 # the others after the route lookup, and a value that does not match is 404.
 _CONVERTERS = ("str", "path", "int", "float", "uuid")
 # The methods a mounted ASGI app is served for (TRACE is not routed).
-_ASGI_MOUNT_METHODS = ("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS")
+_ASGI_MOUNT_METHODS = (
+    "GET",
+    "HEAD",
+    "POST",
+    "PUT",
+    "PATCH",
+    "DELETE",
+    "OPTIONS",
+    "QUERY",
+)
 _SEGMENT_SAFE = "-._~!$&'()*+,;=:@"
 # Response classes the native JSON encoder stands in for exactly.
 _NATIVE_JSON = frozenset({JSONResponse, ORJSONResponse, UJSONResponse})
@@ -95,6 +107,16 @@ class _Route:
     openapi_extra: dict[str, Any] | None = None
     generate_unique_id_function: Callable[..., str] | None = None
     redirect_slashes: bool = True
+    callbacks: tuple[Any, ...] = ()
+    max_body_size: int | None = None
+    form_limits: dict[str, int] | None = None
+    strict_content_type: bool | None = None
+
+    route_class: type | None = None
+    overrides_provider: Any = None
+
+    def content_type_policy(self, default):
+        return default if self.strict_content_type is None else self.strict_content_type
 
 
 _RESPONSE_MODEL_DEFAULTS = {
@@ -111,6 +133,10 @@ def _response_model_options(
     include, exclude, by_alias, exclude_unset, exclude_defaults, exclude_none
 ) -> dict[str, Any] | None:
     """Validate FastAPI's ``response_model_*`` options; ``None`` when unused."""
+    if isinstance(include, (list, tuple)):
+        include = set(include)
+    if isinstance(exclude, (list, tuple)):
+        exclude = set(exclude)
     for option, value in (
         ("response_model_include", include),
         ("response_model_exclude", exclude),
@@ -138,7 +164,7 @@ def _response_model_options(
 
 def _route_name(name: str | None, handler: Callable[..., Any]) -> str | None:
     if name is None:
-        return getattr(handler, "__name__", None)
+        return getattr(handler, "__name__", type(handler).__name__)
     if not isinstance(name, str) or not name:
         raise ValueError("route names must be nonempty strings")
     return name
@@ -163,6 +189,7 @@ class _CompiledRoute:
     middleware: tuple[Callable[..., Any], ...] = ()
     embedded_body: tuple | None = None
     null_validators: dict[str, Callable] | None = None
+    stream: Any = None
 
 
 def _ancestry(app: Any) -> list[Any]:
@@ -423,6 +450,32 @@ def _responses(value: Mapping[Any, Any] | None) -> dict[Any, Any]:
     return dict(value)
 
 
+def _callbacks(value):
+    if value is None:
+        return ()
+    from .routing import APIRoute
+
+    callbacks = tuple(value)
+    if any(
+        not isinstance(route, APIRoute) or route._route is None for route in callbacks
+    ):
+        raise TypeError("callbacks must be HTTP routes from an APIRouter")
+    return callbacks
+
+
+def _registered_path(router, prefix, path):
+    # Standalone routers can describe OpenAPI webhook names and callback expressions.
+    if (
+        not isinstance(router, App)
+        and not prefix
+        and isinstance(path, str)
+        and path
+        and (not path.startswith("/") or "{$" in path)
+    ):
+        return path
+    return _path(prefix + _path(path))
+
+
 def _optional_bool(value: Any, name: str) -> bool | None:
     if value is not None and type(value) is not bool:
         raise TypeError(f"{name} must be a boolean")
@@ -509,6 +562,70 @@ def _tags(values: Iterable[Any]) -> tuple[str, ...]:
     return tuple(dict.fromkeys(normalized))
 
 
+def _response_plan(route, inputs, websocket):
+    model = route.response_model
+    if model is _MISSING:
+        try:
+            model = _callable_hints(route.handler).get("return")
+        except (TypeError, NameError) as error:
+            raise ValueError(
+                f"cannot resolve response annotation for {route.path}: {error}"
+            ) from error
+    stream = None
+    if not websocket and inputs.plan.kind in {"generator", "async_generator"}:
+        from ._streaming import StreamPlan
+
+        stream = StreamPlan(route, model)
+        model, adapter = stream.item, stream.adapter
+    else:
+        adapter = response_adapter(model)
+    options = route.response_model_options
+    if (
+        options is not None
+        and adapter is not None
+        and not hasattr(adapter, "serializer")
+    ):
+        raise ValueError(
+            f"response_model_* options on {route.path} require the optional"
+            " Pydantic v2 dependency"
+        )
+    if options is not None and adapter is None:
+        raise ValueError(
+            f"response_model_* options on {route.path} need a response model:"
+            " declare response_model= or a return annotation"
+        )
+    return model, adapter, options, stream
+
+
+def _apply_limits(route, declaration):
+    if route.max_body_size is not None:
+        declaration["max_body_size"] = route.max_body_size
+    if route.form_limits:
+        declaration["form_limits"] = tuple(
+            route.form_limits.get(k)
+            for k in ("max_fields", "max_files", "max_part_size")
+        )
+
+
+def _route_methods(methods):
+    if isinstance(methods, str):
+        raise TypeError("methods must be an iterable of HTTP method strings")
+    if methods is not None:
+        methods = tuple(methods)
+        if not all(isinstance(value, str) for value in methods):
+            raise TypeError("methods must contain only HTTP method strings")
+    selected = (
+        ("GET",) if methods is None else tuple(method.upper() for method in methods)
+    )
+    if (
+        not selected
+        or len(selected) != len(set(selected))
+        or any(method not in _METHODS for method in selected)
+    ):
+        raise ValueError("methods must be unique supported HTTP methods")
+    return selected
+
+
 def _compile(
     route: _Route, route_id: int, overrides: Mapping[Callable, Callable] | None = None
 ) -> _CompiledRoute:
@@ -551,6 +668,8 @@ def _compile(
             app=route.app,
             middleware=route.middleware,
         )
+    from .routing import route_middleware
+
     websocket = route.kind == "websocket"
     inputs = compile_inputs(
         route.handler,
@@ -558,38 +677,19 @@ def _compile(
         route.dependencies,
         websocket=websocket,
         overrides=overrides,
+        form_limits=route.form_limits,
     )
+    _apply_limits(route, declaration)
     declaration["parameters"] = list(inputs.parameters)
     if inputs.openapi_parameters:
         declaration["openapi_parameters"] = list(inputs.openapi_parameters)
     declaration["needs_request"] = inputs.needs_request or websocket
     declaration["needs_principal"] = inputs.needs_principal
-    model = route.response_model
-    if model is _MISSING:
-        try:
-            model = _callable_hints(route.handler).get("return")
-        except (TypeError, NameError) as error:
-            raise ValueError(
-                f"cannot resolve response annotation for {route.path}: {error}"
-            ) from error
-    adapter = response_adapter(model)
-    options = route.response_model_options
-    if (
-        options is not None
-        and adapter is not None
-        and not hasattr(adapter, "serializer")
-    ):
-        raise ValueError(
-            f"response_model_* options on {route.path} require the optional"
-            " Pydantic v2 dependency"
-        )
-    if options is not None and adapter is None:
-        raise ValueError(
-            f"response_model_* options on {route.path} need a response model:"
-            " declare response_model= or a return annotation"
-        )
+    model, adapter, options, stream = _response_plan(route, inputs, websocket)
     plan = inputs.plan
-    if (
+    if stream is not None:
+        plan = stream.wrap(plan, inputs.uses_response)
+    elif (
         _wraps_response(route.response_class) or inputs.uses_response
     ) and not websocket:
         plan = _wrap_response_class(
@@ -610,9 +710,10 @@ def _compile(
         options,
         inputs.security,
         route.app,
-        route.middleware,
+        route_middleware(route),
         inputs.embedded_body,
         inputs.null_validators,
+        stream,
     )
 
 
@@ -666,7 +767,7 @@ def _wrap_response_class(
         if adapter is not None:
             try:
                 result = adapter.dump_python(
-                    adapter.validate_python(result),
+                    adapter.validate_python(result, from_attributes=True),
                     mode="json",
                     warnings="error",
                     **dump_options,
@@ -729,6 +830,14 @@ class Router:
         dependencies: Iterable[Depends] = (),
         default_response_class: Any = None,
         responses: Mapping[Any, Any] | None = None,
+        callbacks: Iterable[Any] | None = None,
+        max_body_size: int | None = None,
+        form_limits: Mapping[str, int] | None = None,
+        strict_content_type: bool | None = None,
+        routes: Iterable[Any] | None = None,
+        route_class: type | None = None,
+        default: Callable | None = None,
+        dependency_overrides_provider: Any = None,
         deprecated: bool | None = None,
         include_in_schema: bool = True,
         generate_unique_id_function: Callable[..., str] | None = None,
@@ -742,6 +851,12 @@ class Router:
         self.dependencies = _dependencies(dependencies)
         self.default_response_class = _response_class(default_response_class)
         self.responses = _responses(responses)
+        self.callbacks = _callbacks(callbacks)
+        self.max_body_size = body_limit(max_body_size)
+        self.form_limits = checked_form_limits(form_limits)
+        if strict_content_type is not None and type(strict_content_type) is not bool:
+            raise TypeError("strict_content_type must be a boolean")
+        self.strict_content_type = strict_content_type
         self.deprecated = _optional_bool(deprecated, "deprecated")
         if type(include_in_schema) is not bool:
             raise TypeError("include_in_schema must be a boolean")
@@ -767,6 +882,28 @@ class Router:
         # Set when an app this one is mounted in builds: its routes are then
         # part of that app's routing table and can no longer change.
         self._frozen = False
+        self._configure_routes(
+            routes, route_class, default, dependency_overrides_provider
+        )
+
+    def _configure_routes(
+        self, routes, route_class, default, dependency_overrides_provider
+    ):
+        from .routing import APIRoute, checked_route_class, register_routes
+
+        self.default = default
+        self._hosts = None
+        if default is not None and not callable(default):
+            raise TypeError("default must be an ASGI callable")
+        self.route_class = checked_route_class(route_class, APIRoute)
+        self.dependency_overrides_provider = dependency_overrides_provider
+        if routes is not None:
+            register_routes(self, routes)
+        if default is not None:
+            self._fallback("/", self._default_dispatch, _ASGI_MOUNT_METHODS)
+
+    async def _default_dispatch(self, scope, receive, send):
+        await (self._hosts or self.default)(scope, receive, send)
 
     @property
     def lifespan(self):
@@ -809,7 +946,7 @@ class Router:
         self,
         path: str,
         *,
-        methods: Iterable[str],
+        methods: Iterable[str] | None = None,
         status_code: int | None = None,
         timeout: float | None = None,
         dependencies: Iterable[Depends] = (),
@@ -828,16 +965,20 @@ class Router:
         response_model_exclude_none: bool = False,
         response_class: Any = None,
         responses: Mapping[Any, Any] | None = None,
+        callbacks: Iterable[Any] | None = None,
+        max_body_size: int | None = None,
+        form_limits: Mapping[str, int] | None = None,
         deprecated: bool | None = None,
         response_description: str = "Successful Response",
         openapi_extra: dict[str, Any] | None = None,
         generate_unique_id_function: Callable[..., str] | None = None,
+        route_class_override: type | None = None,
     ):
         """Register a handler for ``methods`` at ``path``.
 
         The options match FastAPI's ``api_route``, plus ``timeout``.
         """
-        full_path = _path(self.prefix + _path(path))
+        full_path = _registered_path(self, self.prefix, path)
         if name is not None and (not isinstance(name, str) or not name):
             raise ValueError("route names must be nonempty strings")
         status_explicit = status_code is not None
@@ -847,6 +988,9 @@ class Router:
         if response_class is None:
             response_class = self.default_response_class
         route_responses = {**self.responses, **_responses(responses)}
+        route_callbacks = self.callbacks + _callbacks(callbacks)
+        limit = first_limit(body_limit(max_body_size), self.max_body_size)
+        limits = self.form_limits | checked_form_limits(form_limits)
         route_deprecated = bool(_optional_bool(deprecated, "deprecated")) or bool(
             self.deprecated
         )
@@ -873,15 +1017,10 @@ class Router:
                 "status_code must be a final HTTP status between 200 and 599"
             )
         timeout = None if timeout is None else _positive_float(timeout, "timeout")
-        if isinstance(methods, str):
-            raise TypeError("methods must be an iterable of HTTP method strings")
-        selected = tuple(method.upper() for method in methods)
-        if (
-            not selected
-            or len(selected) != len(set(selected))
-            or any(method not in _METHODS for method in selected)
-        ):
-            raise ValueError("methods must be unique supported HTTP methods")
+        from .routing import checked_route_class
+
+        selected = _route_methods(methods)
+        route_class = checked_route_class(route_class_override, self.route_class)
         route_dependencies = self.dependencies + _dependencies(dependencies)
         route_tags = _tags((*self.tags, *_tags(tags)))
         for option, value in (
@@ -920,6 +1059,12 @@ class Router:
                         response_class=response_class,
                         status_explicit=status_explicit,
                         responses=route_responses or None,
+                        callbacks=route_callbacks,
+                        max_body_size=limit,
+                        form_limits=limits,
+                        strict_content_type=self.strict_content_type,
+                        route_class=route_class,
+                        overrides_provider=self.dependency_overrides_provider,
                         deprecated=route_deprecated,
                         response_description=response_description,
                         openapi_extra=openapi_extra,
@@ -991,7 +1136,7 @@ class Router:
             if route.kind == "websocket":
                 described.append(APIWebSocketRoute._of(route))
             elif route.kind == "python":
-                described.append(APIRoute._of(route))
+                described.append((route.route_class or APIRoute)._of(route))
         return described
 
     def get(self, path: str, **options):
@@ -1011,6 +1156,91 @@ class Router:
 
     def head(self, path: str, **options):
         return self.route(path, methods=("HEAD",), **options)
+
+    def host(self, host: str, app, name: str | None = None) -> None:
+        from starlette.responses import JSONResponse as ASGIResponse
+        from starlette.routing import Host
+        from starlette.routing import Router as ASGIRouter
+
+        if self._built or self._frozen:
+            raise RuntimeError("routes cannot change after app.build()")
+        if not callable(app):
+            raise TypeError("host requires an ASGI application")
+        entry = Host(host, app=app, name=name)
+        if self._hosts is None:
+            default = self.default or ASGIResponse(
+                {"detail": "Not Found"}, status_code=404
+            )
+            self._hosts = ASGIRouter(default=default)
+            if self.default is None:
+                self._fallback("/", self._hosts, _ASGI_MOUNT_METHODS)
+        self._hosts.routes.append(entry)
+
+    def frontend(
+        self, path: str, *, directory, fallback="auto", check_dir="auto"
+    ) -> None:
+        from .frontend import Frontend
+
+        self._fallback(path, Frontend(directory, fallback, check_dir), ("GET",))
+
+    def _fallback(self, path, application, methods):
+        from ._asgi import mount_endpoint
+
+        prefix = _path(path).rstrip("/")
+        handler = mount_endpoint(application, "")
+        handler._bessemer_request_endpoint = True
+        handler._bessemer_fallback = True
+        paths = [prefix + "/", prefix + "/{frontend_asset:path}"]
+        if prefix:
+            paths.append(prefix)
+        for pattern in paths:
+            self.api_route(pattern, methods=methods, include_in_schema=False)(handler)
+
+    def mount(self, path, app, name=None):
+        from ._asgi import mount_endpoint
+
+        prefix = _path(path).rstrip("/")
+        if not callable(app):
+            raise TypeError("APIRouter.mount requires an ASGI application")
+        handler = mount_endpoint(app, self.prefix + prefix)
+        handler._bessemer_request_endpoint = True
+        for pattern in (prefix + "/", prefix + "/{path:path}"):
+            self.api_route(
+                pattern, methods=_ASGI_MOUNT_METHODS, name=name, include_in_schema=False
+            )(handler)
+
+    def trace(self, path: str, **options):
+        return self.route(path, methods=("TRACE",), **options)
+
+    def add_route(
+        self,
+        path: str,
+        route: Callable | None = None,
+        methods=None,
+        name=None,
+        include_in_schema=True,
+        *,
+        endpoint: Callable | None = None,
+    ) -> None:
+        from .routing import request_handler
+
+        if (route is None) == (endpoint is None):
+            raise TypeError("provide exactly one route or endpoint")
+        self.add_api_route(
+            path,
+            request_handler(endpoint if route is None else route),
+            methods=methods,
+            name=name,
+            include_in_schema=include_in_schema,
+        )
+
+    def websocket_route(self, path: str, name: str | None = None):
+        return self.websocket(path, name=name)
+
+    def add_websocket_route(
+        self, path: str, endpoint: Callable, name: str | None = None
+    ) -> None:
+        self.add_api_websocket_route(path, endpoint, name=name)
 
     def options(self, path: str, **options):
         return self.route(path, methods=("OPTIONS",), **options)
@@ -1042,6 +1272,7 @@ class Router:
                     None,
                     "websocket",
                     dependencies=route_dependencies,
+                    overrides_provider=self.dependency_overrides_provider,
                     include_in_schema=False,
                     name=_route_name(name, handler),
                 )
@@ -1059,6 +1290,9 @@ class Router:
         dependencies: Iterable[Depends] = (),
         default_response_class: Any = None,
         responses: Mapping[Any, Any] | None = None,
+        callbacks: Iterable[Any] | None = None,
+        max_body_size: int | None = None,
+        form_limits: Mapping[str, int] | None = None,
         deprecated: bool | None = None,
         include_in_schema: bool = True,
         generate_unique_id_function: Callable[..., str] | None = None,
@@ -1087,6 +1321,13 @@ class Router:
             _response_class(default_response_class) or self.default_response_class
         )
         included_responses = {**self.responses, **_responses(responses)}
+        included_callbacks = self.callbacks + _callbacks(callbacks)
+        limit = first_limit(
+            router.max_body_size, body_limit(max_body_size), self.max_body_size
+        )
+        limits = (
+            self.form_limits | checked_form_limits(form_limits) | router.form_limits
+        )
         included_deprecated = bool(_optional_bool(deprecated, "deprecated")) or bool(
             self.deprecated
         )
@@ -1100,14 +1341,18 @@ class Router:
         for route in router._routes:
             values = dict(route.__dict__)
             values.update(
-                path=_path(prefix + route.path),
+                path=_registered_path(self, prefix, route.path),
                 dependencies=included_dependencies + route.dependencies,
+                max_body_size=first_limit(route.max_body_size, limit),
+                form_limits=limits | (route.form_limits or {}),
+                strict_content_type=route.content_type_policy(self.strict_content_type),
                 tags=_tags((*included_tags, *route.tags)),
             )
             if route.kind in ("python", "websocket"):
                 values.update(
                     response_class=route.response_class or response_class,
                     responses={**included_responses, **(route.responses or {})} or None,
+                    callbacks=included_callbacks + route.callbacks,
                     deprecated=route.deprecated or included_deprecated,
                     include_in_schema=route.include_in_schema and included_schema,
                     generate_unique_id_function=route.generate_unique_id_function
@@ -1174,6 +1419,14 @@ def _format_path(route: _Route, path_params: Mapping[str, Any]) -> str | None:
     )
 
 
+def _documentation_url(url):
+    if url is None:
+        return None
+    if _PARAMETER.search(_path(url)):
+        raise ValueError("documentation URLs must be exact paths without placeholders")
+    return url
+
+
 class App(Router):
     """An application with native routing and startup-compiled Python plans."""
 
@@ -1201,6 +1454,7 @@ class App(Router):
         metrics_token_env: str | None = None,
         compression=None,
         otel=None,
+        telemetry=None,
         summary: str | None = None,
         terms_of_service: str | None = None,
         contact: dict[str, Any] | None = None,
@@ -1208,7 +1462,12 @@ class App(Router):
         openapi_tags: list[dict[str, Any]] | None = None,
         servers: list[dict[str, Any]] | None = None,
         openapi_external_docs: dict[str, Any] | None = None,
-        redoc_url: None = None,
+        redoc_url: str | None = None,
+        swagger_ui_parameters: dict[str, Any] | None = None,
+        swagger_ui_init_oauth: dict[str, Any] | None = None,
+        swagger_ui_oauth2_redirect_url: str | None = _MISSING,
+        webhooks: Router | None = None,
+        separate_input_output_schemas: bool = True,
         debug: bool = False,
         exception_handlers: Mapping[Any, Callable[..., Any]] | None = None,
         middleware: Iterable[Any] | None = None,
@@ -1216,6 +1475,9 @@ class App(Router):
         on_shutdown: Iterable[Callable[..., Any]] | None = None,
         default_response_class: Any = None,
         responses: Mapping[Any, Any] | None = None,
+        callbacks: Iterable[Any] | None = None,
+        max_body_size: int | None = None,
+        form_limits: Mapping[str, int] | None = None,
         deprecated: bool | None = None,
         include_in_schema: bool = True,
         generate_unique_id_function: Callable[..., str] | None = None,
@@ -1223,11 +1485,17 @@ class App(Router):
         root_path: str = "",
         root_path_in_servers: bool = True,
         strict_content_type: bool = True,
+        routes: Iterable[Any] | None = None,
     ) -> None:
         super().__init__(
             dependencies=dependencies,
             default_response_class=default_response_class,
             responses=responses,
+            callbacks=callbacks,
+            max_body_size=max_body_size,
+            form_limits=form_limits,
+            strict_content_type=strict_content_type,
+            routes=routes,
             deprecated=deprecated,
             include_in_schema=include_in_schema,
             generate_unique_id_function=generate_unique_id_function,
@@ -1250,11 +1518,12 @@ class App(Router):
             "" if root_path in ("", "/") else _path(root_path.rstrip("/"), prefix=True)
         )
         self.root_path_in_servers = root_path_in_servers
-        # Explicitly unsupported FastAPI options fail rather than being ignored.
-        if redoc_url is not None:
-            raise ValueError(
-                "Bessemer has no ReDoc page; serve its bundled reference with docs_url"
-            )
+        if webhooks is not None and not isinstance(webhooks, Router):
+            raise TypeError("webhooks must be an APIRouter")
+        self.webhooks = webhooks if webhooks is not None else Router()
+        if type(separate_input_output_schemas) is not bool:
+            raise TypeError("separate_input_output_schemas must be a boolean")
+        self.separate_input_output_schemas = separate_input_output_schemas
         if debug is not False:
             raise ValueError(
                 "debug tracebacks are not served; errors are logged by the worker"
@@ -1269,6 +1538,8 @@ class App(Router):
             ("contact", contact),
             ("license_info", license_info),
             ("openapi_external_docs", openapi_external_docs),
+            ("swagger_ui_parameters", swagger_ui_parameters),
+            ("swagger_ui_init_oauth", swagger_ui_init_oauth),
         ):
             if value is not None and not isinstance(value, dict):
                 raise TypeError(f"{option} must be a dict")
@@ -1300,18 +1571,16 @@ class App(Router):
         from ._offload import CPUOffload
 
         self._cpu_offload = CPUOffload(executor)
-        self.openapi_url = None if openapi_url is None else _path(openapi_url)
-        self.docs_url = None if docs_url is None else _path(docs_url)
-        if any(
-            value is not None and _PARAMETER.search(value)
-            for value in (self.openapi_url, self.docs_url)
-        ):
-            raise ValueError(
-                "documentation URLs must be exact paths without placeholders"
-            )
-        if self.docs_url is not None and self.openapi_url is None:
-            raise ValueError("docs_url requires an enabled openapi_url")
-        self.state = types.SimpleNamespace()
+        self.middleware_stack = None
+        self._configure_docs(
+            openapi_url,
+            docs_url,
+            redoc_url,
+            swagger_ui_parameters,
+            swagger_ui_init_oauth,
+            swagger_ui_oauth2_redirect_url,
+        )
+        self.state = State()
         # The mapping the running lifespan yielded, if any; see Request.state.
         self._lifespan_state: dict[Any, Any] | None = None
         # Replacement callables for dependencies, keyed by the original, as in
@@ -1323,7 +1592,9 @@ class App(Router):
         self._compiled: tuple[_CompiledRoute, ...] = ()
         self._openapi_document: dict[str, Any] | None = None
         self._built_settings: dict[str, Any] | None = None
+        self._cors_middleware = False
         self._exception_handlers: dict[type[Exception], CallablePlan] = {}
+        self._host_middleware = []
         self._http_middleware: list[Callable[..., Any]] = []
         # Standard ASGI middleware as (class, args, kwargs), the last outermost.
         self._asgi_middleware: list[tuple[type, tuple, dict[str, Any]]] = []
@@ -1331,13 +1602,17 @@ class App(Router):
         self._mounts: list[tuple[str, App, str | None]] = []
         # (parent App, prefix) once this app is mounted.
         self._mounted: tuple[App, str] | None = None
-        self._testclient_scheme: str | None = None
         if isinstance(allowed_hosts, str):
             raise TypeError("allowed_hosts must be an iterable of host names")
         if isinstance(trusted_proxies, str):
             raise TypeError(
                 "trusted_proxies must be an iterable of addresses or networks"
             )
+        self._telemetry = None
+        if telemetry is not None:
+            from .telemetry import configure
+
+            self._telemetry = configure(telemetry)
         self._settings = {
             "cors": cors,
             "security_headers": security_headers,
@@ -1370,6 +1645,68 @@ class App(Router):
                 raise TypeError("middleware entries must be Middleware(...)")
             self.add_middleware(entry.cls, *entry.args, **entry.kwargs)
 
+    def _configure_docs(
+        self,
+        openapi_url,
+        docs_url,
+        redoc_url,
+        swagger_ui_parameters,
+        swagger_ui_init_oauth,
+        swagger_ui_oauth2_redirect_url,
+    ):
+        self.openapi_url = _documentation_url(openapi_url)
+        self.docs_url = _documentation_url(docs_url)
+        self.redoc_url = _documentation_url(redoc_url)
+        if self.openapi_url is None and (self.docs_url or self.redoc_url):
+            raise ValueError("docs_url or redoc_url requires an enabled openapi_url")
+        self.swagger_ui_parameters = swagger_ui_parameters
+        self.swagger_ui_init_oauth = swagger_ui_init_oauth
+        self._swagger_ui = (
+            swagger_ui_parameters is not None
+            or swagger_ui_init_oauth is not None
+            or swagger_ui_oauth2_redirect_url is not _MISSING
+        )
+        self.swagger_ui_oauth2_redirect_url = (
+            "/docs/oauth2-redirect"
+            if swagger_ui_oauth2_redirect_url is _MISSING
+            else _documentation_url(swagger_ui_oauth2_redirect_url)
+        )
+
+    def asgi(
+        self,
+        *,
+        max_in_flight: int = 128,
+        max_body_size: int = 1_048_576,
+        max_response_size: int = 4_194_304,
+        request_timeout: float = 30,
+    ):
+        """Create a bounded adapter for an external asyncio ASGI server."""
+        from ._hosting import ASGIHost
+        from .config import SERVER_INTEGER_LIMITS
+
+        limits = {
+            "max_in_flight": max_in_flight,
+            "max_body_size": max_body_size,
+            "max_response_size": max_response_size,
+        }
+        for name, value in limits.items():
+            low, high = SERVER_INTEGER_LIMITS[name]
+            if type(value) is not int or not low <= value <= high:
+                raise ValueError(f"{name} must be an integer between {low} and {high}")
+        return ASGIHost(
+            self,
+            request_timeout=_positive_float(request_timeout, "request_timeout"),
+            **limits,
+        )
+
+    def build_middleware_stack(self):
+        return self.asgi()
+
+    async def __call__(self, scope, receive, send):
+        if self.middleware_stack is None:
+            self.middleware_stack = self.build_middleware_stack()
+        await self.middleware_stack(scope, receive, send)
+
     def _application_only(self) -> list[str]:
         """What this app has that ``include_router`` cannot carry into another
         app: everything an ``App`` holds beyond a router's routes and lifespan.
@@ -1383,6 +1720,8 @@ class App(Router):
             found.append("mounted apps")
         if self.dependency_overrides:
             found.append("dependency overrides")
+        if self._telemetry is not None:
+            found.append("telemetry providers")
         defaults = App()._settings
         changed = sorted(
             key for key, value in self._settings.items() if value != defaults[key]
@@ -1503,8 +1842,7 @@ class App(Router):
         """
         from .staticfiles import StaticFiles
 
-        if isinstance(app, StaticFiles):
-            # FastAPI's app.mount("/static", StaticFiles(directory=...)).
+        if isinstance(app, StaticFiles) and not app.packages:
             self.static(path, app.directory, html=app.html, name=name)
             return
         if self._built or self._frozen:
@@ -1516,6 +1854,11 @@ class App(Router):
                 )
             self._mount_asgi(path, app, name)
             return
+        prefix = self._validate_mount(path, app, name)
+        app._mounted = (self, prefix)
+        self._mounts.append((prefix, app, name))
+
+    def _validate_mount(self, path, app, name):
         if app is self or self in _ancestry(app):
             raise ValueError("an app cannot be mounted inside itself")
         if app._mounted:
@@ -1534,8 +1877,7 @@ class App(Router):
                 "a mounted app cannot have a lifespan; give it to the outermost app"
             )
         app._check_mounted_controls()
-        app._mounted = (self, prefix)
-        self._mounts.append((prefix, app, name))
+        return prefix
 
     def _check_mounted_controls(self) -> None:
         """Refuse server-wide controls on an app that is, or is to be, mounted.
@@ -1543,6 +1885,8 @@ class App(Router):
         Run by ``mount()`` and again by ``build()`` over the whole mount tree,
         so a control set on a sub-app after mounting is refused, not dropped.
         """
+        if self._telemetry is not None:
+            raise ValueError("configure telemetry providers on the outermost app")
         if self._asgi_middleware:
             raise ValueError(
                 "a mounted app cannot have ASGI middleware; give it to the outermost app"
@@ -1615,6 +1959,7 @@ class App(Router):
             (route.method, _PARAMETER.sub("{}", route.path))
             for route in self._routes
             if route.kind != "files"
+            and not getattr(route.handler, "_bessemer_fallback", False)
         }
         # An application route at a mount's index keeps priority, in either
         # registration order, as it does over the files below the mount.
@@ -1622,12 +1967,16 @@ class App(Router):
             dataclasses.replace(
                 route,
                 redirect_slashes=route.redirect_slashes and self.redirect_slashes,
+                max_body_size=first_limit(route.max_body_size, self.max_body_size),
+                form_limits=self.form_limits | (route.form_limits or {}),
             )
             for route in self._routes
             if not (
-                route.kind == "files"
-                and not route.path.endswith("{*path}")
-                and (route.method, route.path) in explicit
+                (
+                    (route.kind == "files" and not route.path.endswith("{*path}"))
+                    or getattr(route.handler, "_bessemer_fallback", False)
+                )
+                and (route.method, _PARAMETER.sub("{}", route.path)) in explicit
             )
         ]
         for prefix, app, _ in self._mounts:
@@ -1640,6 +1989,8 @@ class App(Router):
                     app=route.app or app,
                     middleware=middleware + route.middleware,
                     source=route.source or route,
+                    max_body_size=first_limit(route.max_body_size, self.max_body_size),
+                    form_limits=self.form_limits | (route.form_limits or {}),
                     redirect_slashes=route.redirect_slashes
                     and app.redirect_slashes
                     and self.redirect_slashes,
@@ -1668,7 +2019,8 @@ class App(Router):
         included), with paths relative to the mount and the full prefix as
         the server URL.
         """
-        from .openapi import build_document, documentation_page, encode_document
+        from ._docs import documentation_routes
+        from .openapi import build_document
 
         documents = []
         for prefix, app in self._mount_tree():
@@ -1687,34 +2039,9 @@ class App(Router):
             )
             external_prefix = self.root_path + prefix
             document["servers"] = [{"url": external_prefix}]
-            documents.append(
-                _Route(
-                    "GET",
-                    prefix + app.openapi_url,
-                    None,
-                    200,
-                    None,
-                    "static",
-                    include_in_schema=False,
-                    content=encode_document(document),
-                )
+            documents.extend(
+                documentation_routes(app, document, self.root_path, prefix)
             )
-            if app.docs_url is not None:
-                documents.append(
-                    _Route(
-                        "GET",
-                        prefix + app.docs_url,
-                        None,
-                        200,
-                        None,
-                        "static",
-                        include_in_schema=False,
-                        content=documentation_page(
-                            app.title, external_prefix + app.openapi_url
-                        ),
-                        content_type="text/html; charset=utf-8",
-                    )
-                )
         return documents
 
     def exception_handler(self, exception_type: type[Exception] | int):
@@ -1781,7 +2108,9 @@ class App(Router):
 
         ``CORSMiddleware``, ``GZipMiddleware`` and ``TrustedHostMiddleware``
         from ``bessemer.middleware`` configure the native controls, so they
-        run in Rust before Python. A ``BaseHTTPMiddleware`` subclass runs its
+        run in Rust before Python. Starlette's exact ``CORSMiddleware`` also
+        uses native CORS so preflights run before route matching. Custom
+        subclasses remain ASGI middleware. A ``BaseHTTPMiddleware`` subclass runs its
         ``dispatch`` as ``@app.middleware("http")``. Any other class is
         standard ASGI middleware (Starlette's ``SessionMiddleware``, for
         example), instantiated once per worker as ``cls(app, *args,
@@ -1789,12 +2118,15 @@ class App(Router):
         the HTTP middleware, and moves those routes off the native fast path;
         native routes and WebSockets are served without it.
         """
-        from .middleware import BaseHTTPMiddleware, _NativeMiddleware
+        from .middleware import BaseHTTPMiddleware, CORSMiddleware, _NativeMiddleware
 
         if self._built or self._frozen:
             raise RuntimeError("middleware cannot change after app.build()")
         if not isinstance(middleware_class, type) and not callable(middleware_class):
             raise TypeError("middleware must be a class or a callable factory")
+        starlette_cors = sys.modules.get("starlette.middleware.cors")
+        if middleware_class is getattr(starlette_cors, "CORSMiddleware", None):
+            middleware_class = CORSMiddleware
         if isinstance(middleware_class, type) and issubclass(
             middleware_class, (_NativeMiddleware, BaseHTTPMiddleware)
         ):
@@ -1804,7 +2136,9 @@ class App(Router):
             raise ValueError(
                 "a mounted app cannot have ASGI middleware; give it to the outermost app"
             )
-        self._asgi_middleware.append((middleware_class, args, dict(kwargs)))
+        entry = (middleware_class, args, dict(kwargs))
+        self._asgi_middleware.append(entry)
+        self._host_middleware.append(entry)
 
     def middleware(self, middleware_type: str):
         """Register an ``async def middleware(request, call_next)`` function.
@@ -1835,6 +2169,7 @@ class App(Router):
                     "HTTP middleware must accept exactly two positional arguments: request and call_next"
                 )
             self._http_middleware.append(function)
+            self._host_middleware.append(function)
             return function
 
         return register
@@ -1845,6 +2180,34 @@ class App(Router):
         if self._built_settings is not None:
             return copy.deepcopy(self._built_settings)
         return validate_settings(self._settings)
+
+    def _native_controls(self):
+        settings = self._export_settings()
+        if self._cors_middleware:
+            settings["cors"]["middleware_preflight"] = True
+        return settings
+
+    def _compile_route(self, route, index, overrides):
+        owner = route.app or self
+        if route.overrides_provider is not None:
+            overrides = _overrides(route.overrides_provider)
+        elif route.app is not None:
+            overrides = _overrides(route.app)
+        compiled = _compile(route, index, overrides)
+        if self.root_path and route.kind in ("python", "files"):
+            compiled.declaration["root_path"] = self.root_path
+        if route.kind == "python":
+            if not route.content_type_policy(owner.strict_content_type):
+                compiled.declaration["strict_content_type"] = False
+            if (
+                owner._exception_handlers
+                or self._telemetry is not None
+                or self._http_middleware
+                or compiled.middleware
+                or self._asgi_middleware
+            ):
+                compiled.declaration["needs_request"] = True
+        return compiled
 
     def build(self) -> App:
         self.lifespan  # noqa: B018 -- Rejects a lifespan alongside event handlers.
@@ -1877,7 +2240,8 @@ class App(Router):
         for original, replacement in overrides.items():
             if not callable(original) or not callable(replacement):
                 raise TypeError("dependency_overrides must map callables to callables")
-        from .openapi import build_document, documentation_page, encode_document
+        from ._docs import documentation_routes
+        from .openapi import build_document
 
         settings = self._export_settings()
         seen: set[tuple[str, str]] = set()
@@ -1901,26 +2265,7 @@ class App(Router):
                     f"duplicate or ambiguous route: {route.method} {route.path}"
                 )
             seen.add(key)
-            owner = route.app or self
-            compiled.append(
-                _compile(
-                    route,
-                    len(compiled),
-                    overrides if route.app is None else _overrides(route.app),
-                )
-            )
-            if self.root_path and route.kind in ("python", "files"):
-                compiled[-1].declaration["root_path"] = self.root_path
-            if route.kind == "python":
-                if not owner.strict_content_type:
-                    compiled[-1].declaration["strict_content_type"] = False
-                if (
-                    owner._exception_handlers
-                    or self._http_middleware
-                    or route.middleware
-                    or self._asgi_middleware
-                ):
-                    compiled[-1].declaration["needs_request"] = True
+            compiled.append(self._compile_route(route, len(compiled), overrides))
 
         routes = self._served_routes()
         for route in routes:
@@ -1934,41 +2279,16 @@ class App(Router):
             raise ValueError("metrics_path conflicts with an application route")
         document = build_document(self, routes, tuple(compiled), settings)
         mount_documents = self._mount_documents(routes, compiled, settings)
-        for _, app in self._mount_tree():
-            app._frozen = True
-        if self.openapi_url is not None:
-            append(
-                _Route(
-                    "GET",
-                    self.openapi_url,
-                    None,
-                    200,
-                    None,
-                    "static",
-                    include_in_schema=False,
-                    content=encode_document(document),
-                )
-            )
-        if self.docs_url is not None:
-            append(
-                _Route(
-                    "GET",
-                    self.docs_url,
-                    None,
-                    200,
-                    None,
-                    "static",
-                    include_in_schema=False,
-                    content=documentation_page(
-                        self.title, self.root_path + self.openapi_url
-                    ),
-                    content_type="text/html; charset=utf-8",
-                )
-            )
+        for route in documentation_routes(self, document, self.root_path):
+            append(route)
         for route in mount_documents:
             append(route)
         if metrics_path is not None and ("GET", metrics_path) in seen:
             raise ValueError("metrics_path conflicts with a documentation route")
+        for _, app in self._mount_tree():
+            app._frozen = True
+            app.webhooks._frozen = True
+        self.webhooks._frozen = True
         self._compiled = tuple(compiled)
         self._openapi_document = document
         self._built_settings = settings
@@ -1981,9 +2301,12 @@ class App(Router):
         self.build()
         return copy.deepcopy(self._openapi_document)
 
-    def _export_routes(self) -> list[dict[str, Any]]:
+    def _export_routes(self, test_client=None) -> list[dict[str, Any]]:
         self.build()
-        return [copy.deepcopy(route.declaration) for route in self._compiled]
+        routes = [copy.deepcopy(route.declaration) for route in self._compiled]
+        if test_client is not None:
+            test_client.prepare(self, routes)
+        return routes
 
     def run(
         self,
@@ -2298,6 +2621,7 @@ class App(Router):
         event_loop: str = "auto",
         io_backend: str = "epoll",
         gc_allowance: str = "body",
+        _testclient=None,
     ) -> None:
         from . import _native
         from .config import (
@@ -2386,7 +2710,7 @@ class App(Router):
             logging.getLogger("bessemer").warning(
                 "gc_allowance='body' has no effect in this process: %s", inactive
             )
-        routes = self._export_routes()
+        routes = self._export_routes(_testclient)
         with Worker(
             self,
             graceful_timeout=graceful_timeout,
@@ -2397,6 +2721,7 @@ class App(Router):
             sync_workers=sync_workers or None,
             event_loop=event_loop,
             io_backend=io_backend,
+            _testclient=_testclient,
         ) as worker:
             # Requests reach the worker through a native batched queue, so the
             # server's threads never take the GIL on the request path. Paths
@@ -2440,7 +2765,7 @@ class App(Router):
                 ),
                 ready_fd=_native_handle(ready_fd),
                 max_requests=max_requests,
-                controls=self._export_settings(),
+                controls=self._native_controls(),
                 shutdown_fd=shutdown_fd,
                 tls_cert=tls_cert,
                 tls_key=tls_key,

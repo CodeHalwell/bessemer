@@ -15,6 +15,56 @@ const MAX_PART_HEADER_BYTES: usize = 8192;
 /// Header lines allowed for one part.
 const MAX_PART_HEADERS: usize = 16;
 
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Limits {
+    pub(crate) body: Option<usize>,
+    pub(crate) fields: Option<usize>,
+    pub(crate) files: Option<usize>,
+    pub(crate) part: Option<usize>,
+}
+
+impl Limits {
+    pub(crate) fn body_limit(self, ceiling: usize) -> usize {
+        self.body.map_or(ceiling, |limit| limit.min(ceiling))
+    }
+
+    pub(crate) fn upload_limit(self, ceiling: u64) -> u64 {
+        self.body
+            .map_or(ceiling, |limit| (limit as u64).min(ceiling))
+    }
+
+    pub(crate) fn counts(self, fields: usize, files: usize) -> Result<(), &'static str> {
+        if self.fields.is_some_and(|limit| fields > limit) {
+            return Err("Too many form fields");
+        }
+        if self.files.is_some_and(|limit| files > limit) {
+            return Err("Too many files");
+        }
+        Ok(())
+    }
+
+    pub(crate) fn field_size(self, bytes: usize) -> Result<(), &'static str> {
+        if self.part.is_some_and(|limit| bytes > limit) {
+            return Err("Form field too large");
+        }
+        Ok(())
+    }
+
+    pub(crate) fn urlencoded(self, body: &[u8]) -> Result<Vec<(String, String)>, &'static str> {
+        if self.part.is_some() || self.fields.is_some() {
+            for (index, field) in body
+                .split(|&byte| byte == b'&')
+                .filter(|field| !field.is_empty())
+                .enumerate()
+            {
+                self.counts(index + 1, 0)?;
+                self.field_size(field.len() - usize::from(field.contains(&b'=')))?;
+            }
+        }
+        parse_urlencoded(body)
+    }
+}
+
 /// One decoded part.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Part {

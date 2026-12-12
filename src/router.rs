@@ -208,6 +208,7 @@ pub(crate) fn allowed(method: &Method) -> &'static [&'static str] {
         Method::OPTIONS => &["OPTIONS"],
         Method::TRACE => &["TRACE"],
         Method::CONNECT => &["CONNECT"],
+        _ if method.as_str() == "QUERY" => &["QUERY"],
         _ => &[],
     }
 }
@@ -682,6 +683,7 @@ mod tests {
             websocket: false,
             redirect_slashes: true,
             strict_content_type: true,
+            limits: Default::default(),
             status: 200,
             timeout: None,
             parameters: Vec::new(),

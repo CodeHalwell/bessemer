@@ -9,13 +9,13 @@ import json
 import math
 import os
 import re
-from collections.abc import Callable, Iterator, Mapping, Sequence
-from types import MappingProxyType, SimpleNamespace
-from typing import Any
+from collections.abc import Callable, Coroutine, Iterator, Mapping, Sequence
+from types import MappingProxyType
+from typing import Any, TypedDict
 from urllib.parse import parse_qsl
 
 from .background import BackgroundTask
-from .datastructures import URL, Address, FormData, QueryParams
+from .datastructures import URL, Address, FormData, QueryParams, State
 from .responses import HTTPException
 
 try:
@@ -28,43 +28,86 @@ except ImportError:  # Source-only use without the extension.
     _RequestHead = None
 
 
-class RequestValidationError(ValueError):
-    """Request inputs or a raw JSON body failed validation."""
-
-    def __init__(self, details: list[dict[str, Any]], *, body: Any = None) -> None:
-        super().__init__("request input validation failed")
-        self.details = details
-        self.body = body
-
-    def errors(self) -> list[dict[str, Any]]:
-        """The error entries, as FastAPI's ``RequestValidationError.errors()``."""
-        return self.details
+class EndpointContext(TypedDict, total=False):
+    function: str
+    path: str
+    file: str
+    line: int
 
 
-class ResponseValidationError(ValueError):
-    """A handler's return value failed ``response_model`` validation."""
+class ValidationException(ValueError):
+    """Validation details exposed to the application's exception handlers."""
 
     def __init__(
         self,
-        details: Sequence[Any],
+        errors: Sequence[Any] | None = None,
         *,
+        details: Sequence[Any] | None = None,
         body: Any = None,
+        endpoint_ctx: EndpointContext | None = None,
     ) -> None:
-        super().__init__("response validation failed")
-        self.details = list(details)
+        if (details is None) == (errors is None):
+            raise TypeError("provide either errors or details")
+        self.details = list(errors if errors is not None else details)
+        super().__init__(self.details)
         self.body = body
+        self._set_context(endpoint_ctx)
+
+    def _set_context(self, endpoint_ctx: EndpointContext | None) -> None:
+        self.endpoint_ctx = endpoint_ctx
+        context = endpoint_ctx or {}
+        self.endpoint_function = context.get("function")
+        self.endpoint_path = context.get("path")
+        self.endpoint_file = context.get("file")
+        self.endpoint_line = context.get("line")
 
     def errors(self) -> list[dict[str, Any]]:
-        """The error entries, as FastAPI's ``ResponseValidationError.errors()``."""
         return self.details
 
+    def __str__(self) -> str:
+        count = len(self.details)
+        lines = [f"{count} validation error{'s' if count != 1 else ''}:"]
+        lines.extend(f"  {entry}" for entry in self.details)
+        if self.endpoint_file and self.endpoint_line and self.endpoint_function:
+            lines.append(
+                f'\n  File "{self.endpoint_file}", line {self.endpoint_line}, in {self.endpoint_function}'
+            )
+            if self.endpoint_path:
+                lines.append(f"    {self.endpoint_path}")
+        elif self.endpoint_path:
+            lines.append(f"\n  Endpoint: {self.endpoint_path}")
+        return "\n".join(lines).rstrip()
 
-class State:
-    """Annotation marker injecting the worker-local ``app.state`` object."""
+
+class RequestValidationError(ValidationException):
+    """Request inputs or a raw JSON body failed validation."""
+
+
+class ResponseValidationError(ValidationException):
+    """A handler's return value failed response-model validation."""
 
 
 class RequestHeaders(Mapping[str, str]):
-    def __init__(self, values=()) -> None:
+    def __init__(self, values=None, *, headers=None, raw=None, scope=None) -> None:
+        if sum(item is not None for item in (values, headers, raw, scope)) > 1:
+            raise TypeError("provide one source for headers")
+        if scope is not None:
+            raw = scope["headers"] = list(scope["headers"])
+        if raw is not None:
+            self._items = tuple(
+                (key.decode("latin-1").lower(), value.decode("latin-1"))
+                for key, value in raw
+            )
+            return
+        if values is None:
+            values = headers if headers is not None else ()
+        if isinstance(values, RequestHeaders):
+            self._items = values._items
+            return
+        self._items = self._pairs(values)
+
+    @staticmethod
+    def _pairs(values):
         # The native request metadata is a list of pairs: skip the ABC check.
         kind = type(values)
         pairs = (
@@ -74,7 +117,11 @@ class RequestHeaders(Mapping[str, str]):
             if isinstance(values, Mapping)
             else values
         )
-        self._items = tuple([(str(name).lower(), str(value)) for name, value in pairs])
+        return tuple((str(name).lower(), str(value)) for name, value in pairs)
+
+    @property
+    def raw(self) -> list[tuple[bytes, bytes]]:
+        return [(k.encode("latin-1"), v.encode("latin-1")) for k, v in self._items]
 
     @classmethod
     def _native(cls, items: tuple[tuple[str, str], ...]) -> RequestHeaders:
@@ -192,19 +239,32 @@ class UploadFile:
 
     def __init__(
         self,
-        filename: str,
+        source: Any = None,
         content_type: str | None = None,
         headers: Mapping[str, str] | None = None,
         data: bytes = b"",
         *,
         file: Any = None,
+        filename: str | None = None,
         size: int | None = None,
     ) -> None:
+        if isinstance(source, str):
+            if filename is not None:
+                raise TypeError("duplicate filename")
+            filename = source
+        elif source is not None:
+            if file is not None:
+                raise TypeError("duplicate file")
+            file = source
         self.filename = filename
-        self.content_type = content_type
-        self.headers = MappingProxyType(dict(headers or {}))
+        self.headers = RequestHeaders(headers)
+        self.content_type = (
+            content_type
+            if content_type is not None
+            else self.headers.get("content-type")
+        )
         self.file = io.BytesIO(data) if file is None else file
-        self.size = len(data) if size is None else size
+        self.size = len(data) if size is None and file is None else size
 
     async def read(self, size: int = -1) -> bytes:
         if isinstance(self.file, io.BytesIO):
@@ -222,11 +282,18 @@ class UploadFile:
             raise io.UnsupportedOperation(
                 "a spooled upload is read-only; copy it to write to it"
             )
-        self.file.write(data)
-        self.size = max(self.size, self.file.tell())
+        if isinstance(self.file, io.BytesIO):
+            self.file.write(data)
+        else:
+            await _off_loop(self.file.write, data)
+        if self.size is not None:
+            self.size += len(data)
 
     async def close(self) -> None:
-        self.file.close()
+        if isinstance(self.file, io.BytesIO):
+            self.file.close()
+        else:
+            await _off_loop(self.file.close)
 
     def __repr__(self) -> str:
         return (
@@ -254,6 +321,8 @@ async def _off_loop(function: Callable[..., Any], *args: Any) -> Any:
 
 
 def _upload(value: Any) -> UploadFile:
+    if isinstance(value, UploadFile):
+        return value
     if "spooled" in value:
         size = value["size"]
         reader = io.BufferedReader(
@@ -282,10 +351,26 @@ class BackgroundTasks:
     be sent. Work requiring durable delivery belongs in an external task queue.
     """
 
-    def __init__(self) -> None:
-        self._tasks: list[BackgroundTask] = []
+    def __init__(self, tasks: Sequence[BackgroundTask] | None = None) -> None:
+        self._tasks: list[BackgroundTask] = [] if tasks is None else list(tasks)
+        if tasks is not None and not all(
+            isinstance(t, BackgroundTask) for t in self._tasks
+        ):
+            raise TypeError("tasks must contain BackgroundTask instances")
 
-    def add_task(self, function: Callable[..., Any], *args, **kwargs) -> None:
+    @property
+    def tasks(self) -> list[BackgroundTask]:
+        return self._tasks
+
+    async def __call__(self) -> None:
+        for task in self._tasks:
+            await task()
+
+    def add_task(
+        self, function: Callable[..., Any] | None = None, *args, **kwargs
+    ) -> None:
+        if function is None:
+            function = kwargs.pop("func", None)
         self._tasks.append(BackgroundTask(function, *args, **kwargs))
 
 
@@ -311,10 +396,108 @@ _NATIVE_PARTS: dict[str, Callable[[Any], Any]] = {
 }
 
 
-class Request:
+class ClientDisconnect(Exception):
+    """The ASGI peer disconnected before the request body was complete."""
+
+
+class HTTPConnection(Mapping[str, Any]):
+    """The ASGI scope shared by HTTP requests and WebSocket connections."""
+
+    __eq__ = object.__eq__
+    __hash__ = object.__hash__
+
+    def __init__(self, scope, receive=None):
+        self.scope = scope
+        self._connection = Request(scope=scope, receive=receive)
+
+    def __getattr__(self, key):
+        if key.startswith("_"):
+            raise AttributeError(key)
+        return getattr(self._connection, key)
+
+    def __getitem__(self, key: str) -> Any:
+        return self.scope[key]
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self.scope)
+
+    def __len__(self) -> int:
+        return len(self.scope)
+
+    @property
+    def session(self) -> dict[str, Any]:
+        """The session dictionary that ``SessionMiddleware`` provides."""
+        scope = self.scope
+        if "session" not in scope:
+            raise AssertionError(
+                "SessionMiddleware must be installed to access request.session"
+            )
+        return scope["session"]
+
+    @property
+    def auth(self) -> Any:
+        """The credentials that ``AuthenticationMiddleware`` provides."""
+        scope = self.scope
+        if "auth" not in scope:
+            raise AssertionError(
+                "AuthenticationMiddleware must be installed to access request.auth"
+            )
+        return scope["auth"]
+
+    @property
+    def user(self) -> Any:
+        """The user that ``AuthenticationMiddleware`` provides."""
+        scope = self.scope
+        if "user" not in scope:
+            raise AssertionError(
+                "AuthenticationMiddleware must be installed to access request.user"
+            )
+        return scope["user"]
+
+
+class _FormContext(Coroutine[Any, Any, FormData]):
+    def __init__(self, coroutine):
+        self.coroutine = coroutine
+
+    def __await__(self):
+        return self.coroutine.__await__()
+
+    def send(self, value):
+        return self.coroutine.send(value)
+
+    def throw(self, *args):
+        return self.coroutine.throw(*args)
+
+    def close(self):
+        self.coroutine.close()
+
+    async def __aenter__(self):
+        self.data = await self
+        return self.data
+
+    async def __aexit__(self, *exc):
+        await self.data.close()
+
+
+class Request(HTTPConnection):
     """A buffered view of the admitted HTTP request."""
 
-    def __init__(self, metadata: Mapping[str, Any] | None = None, *, app=None) -> None:
+    def __init__(
+        self,
+        metadata: Mapping[str, Any] | None = None,
+        receive=None,
+        send=None,
+        *,
+        scope=None,
+        app=None,
+    ) -> None:
+        if scope is not None:
+            if metadata is not None:
+                raise TypeError("provide scope or metadata")
+            metadata = scope
+        if isinstance(metadata, dict) and metadata.get("type") in ("http", "websocket"):
+            self._init_scope(metadata, receive, send)
+            return
         if _RequestHead is not None and type(metadata) is _RequestHead:
             # The native server's metadata: the rest of it (headers, body,
             # cookies, ...) is converted on first use, in __getattr__.
@@ -325,8 +508,6 @@ class Request:
                 query_string,
                 self.request_id,
             ) = metadata.fields()
-            if app is not None and getattr(app, "_testclient_scheme", None) is not None:
-                self.scheme = app._testclient_scheme
             self.query_string = query_string
             self._query_params = None if query_string else _EMPTY_QUERY
             self.app = app
@@ -334,16 +515,14 @@ class Request:
             self.traceparent = None
             self._head = metadata
             return
-        metadata = {} if metadata is None else metadata
+        self._init_metadata({} if metadata is None else metadata, app)
+
+    def _init_metadata(self, metadata: Mapping[str, Any], app) -> None:
         get = metadata.get
         self.method = get("method", "GET")
         self.http_version = get("http_version", "1.1")
         self.path = get("path", "/")
-        self.scheme = (
-            app._testclient_scheme
-            if app is not None and getattr(app, "_testclient_scheme", None) is not None
-            else get("scheme", "http")
-        )
+        self.scheme = get("scheme", "http")
         query_string = get("query_string", "")
         if isinstance(query_string, bytes):
             query_string = query_string.decode("ascii", errors="replace")
@@ -375,6 +554,37 @@ class Request:
         else:
             # Native metadata always carries the parsed cookies, usually none.
             self._cookies = _EMPTY_MAPPING if "cookies" in metadata else None
+
+    def _init_scope(self, scope, receive, send):
+        metadata = dict(scope)
+        del metadata["type"]
+        metadata["headers"] = RequestHeaders(raw=scope.get("headers", ()))
+        metadata.setdefault("scheme", "ws" if scope["type"] == "websocket" else "http")
+        client = scope.get("client")
+        if client is not None:
+            metadata["client"] = Address(*client)
+        self._init_metadata(metadata, scope.get("app"))
+        self._scope = scope
+        self._state = State(scope.setdefault("state", {}))
+        self._receive = receive
+        self._send = send
+        self._scope_body_pending = "body" not in scope
+        self._stream_consumed = False
+
+    async def send_push_promise(self, path: str) -> None:
+        if "http.response.push" not in self.scope.get("extensions", {}):
+            return
+        allowed = {
+            b"accept",
+            b"accept-encoding",
+            b"accept-language",
+            b"cache-control",
+            b"user-agent",
+        }
+        headers = [(k, v) for k, v in self.headers.raw if k in allowed]
+        await self._send(
+            {"type": "http.response.push", "path": path, "headers": headers}
+        )
 
     def __getattr__(self, name: str) -> Any:
         # Only reached for an attribute the instance does not have: the parts
@@ -418,7 +628,7 @@ class Request:
         return self
 
     @property
-    def state(self) -> SimpleNamespace:
+    def state(self) -> State:
         """Per-request state, created on first use.
 
         When the lifespan yielded a mapping, it starts as a shallow copy of
@@ -429,7 +639,7 @@ class Request:
         """
         state = self._state
         if state is None:
-            state = self._state = SimpleNamespace()
+            state = self._state = State()
             initial = getattr(self.app, "_lifespan_state", None)
             if initial:
                 state.__dict__.update(initial)
@@ -453,7 +663,9 @@ class Request:
     def client(self) -> Address | None:
         """The peer's IP address, with ``.host`` as in FastAPI."""
         client = self._client
-        return None if client is None else Address(client)
+        return (
+            client if client is None or isinstance(client, Address) else Address(client)
+        )
 
     @property
     def url(self) -> URL:
@@ -466,8 +678,20 @@ class Request:
     @property
     def base_url(self) -> URL:
         host = self._url_host()
-        root = getattr(self.app, "_mount_prefix", lambda: "")()
+        root = self._root_path()
+        if "_scope_body_pending" in self.__dict__:
+            root = self.scope.get(
+                "app_root_path", self.scope.get("root_path", "")
+            ).rstrip("/")
         return URL(f"{self.scheme}://{host}{root}/")
+
+    def _root_path(self):
+        if "_scope_body_pending" in self.__dict__:
+            return self.scope.get("root_path", "").rstrip("/")
+        return (
+            self.__dict__.get("_testclient_root", "")
+            + getattr(self.app, "_mount_prefix", lambda: "")()
+        )
 
     def _url_host(self):
         if (
@@ -481,7 +705,17 @@ class Request:
                 head = values.get("_head")
                 if type(head) is _RequestHead:
                     return head.host()
+        if "_scope_body_pending" in self.__dict__ and "host" not in self.headers:
+            return self._scope_host()
         return self.headers.get("host", "localhost")
+
+    def _scope_host(self):
+        server = self.scope.get("server")
+        if not server:
+            return self.headers.get("host", "localhost")
+        host, port = server
+        default = 443 if self.scheme in ("https", "wss") else 80
+        return host if port == default else f"{host}:{port}"
 
     @property
     def path_info(self) -> str:
@@ -493,7 +727,7 @@ class Request:
             raise RuntimeError("url_for requires a request bound to an application")
         path, kind = self.app._url_path_and_kind(name, path_params)
         # A mounted app's routes are served under its mount prefixes.
-        path = getattr(self.app, "_mount_prefix", lambda: "")() + path
+        path = self._root_path() + path
         # The destination's protocol picks the scheme, keeping the caller's
         # security: an HTTP page links to ws(s):// sockets and back.
         secure = self.scheme in ("https", "wss")
@@ -501,8 +735,7 @@ class Request:
             scheme = "wss" if secure else "ws"
         else:
             scheme = "https" if secure else "http"
-        host = self.headers.get("host", "localhost")
-        return URL(f"{scheme}://{host}{path}")
+        return URL(f"{scheme}://{self._url_host()}{path}")
 
     @property
     def cookies(self) -> Mapping[str, str]:
@@ -523,25 +756,55 @@ class Request:
                 "this request's multipart body was spooled to disk; read it"
                 " through its UploadFile parameters"
             )
+        if self.__dict__.get("_scope_body_pending"):
+            self._body = b"".join([chunk async for chunk in self.stream()])
+            self._scope_body_pending = False
         return self._body
+
+    def _body_chunk(self, message):
+        if message["type"] == "http.disconnect":
+            self._disconnected = True
+            raise ClientDisconnect
+        if message["type"] == "http.request":
+            self._stream_consumed = not message.get("more_body", False)
+            return message.get("body", b"")
+        return b""
 
     async def stream(self):
         """Yield the body, then ``b""``, like Starlette's ``request.stream()``.
 
         The body is already buffered (and size checked) by the server.
         """
+        if self.__dict__.get("_scope_body_pending"):
+            if self._stream_consumed:
+                raise RuntimeError("Stream consumed")
+            while not self._stream_consumed:
+                if data := self._body_chunk(await self.receive()):
+                    yield data
+            yield b""
+            return
         body = await self.body()
         if body:
             yield body
         yield b""
 
-    async def form(self) -> FormData:
-        """Parse an urlencoded or multipart form body into ``FormData``.
+    def form(
+        self,
+        *,
+        max_files: float = 1000,
+        max_fields: float = 1000,
+        max_part_size: int | None = None,
+    ) -> _FormContext:
+        """Read a buffered form with await or close its files with async with."""
+        return _FormContext(self._get_form(max_files, max_fields, max_part_size))
 
-        Prefer ``Form()``/``File()`` parameters, which the server parses
-        natively; this parses the buffered body in Python for code that
-        reads the form directly, as FastAPI code often does.
-        """
+    async def _get_form(self, max_files, max_fields, max_part_size) -> FormData:
+        if "_form" not in self.__dict__:
+            data = await self._parse_form(max_files, max_fields, max_part_size)
+            self.__dict__.setdefault("_form", data)
+        return self._form
+
+    async def _parse_form(self, max_files, max_fields, max_part_size) -> FormData:
         content_type = self.headers.get("content-type", "")
         media = content_type.split(";", 1)[0].strip().lower()
         if media == "application/x-www-form-urlencoded":
@@ -554,18 +817,29 @@ class Request:
                 )
             except ValueError as error:
                 raise HTTPException(400, "Too many form fields") from error
+            if len(fields) > max_fields:
+                raise HTTPException(400, "Too many form fields")
+            if max_part_size is not None and any(
+                len(pair) - (b"=" in pair) > max_part_size for pair in body.split(b"&")
+            ):
+                raise HTTPException(400, "Form field too large")
             return FormData(fields)
         if media == "multipart/form-data":
-            body = await self.body()
-            # Parsing is pure Python: run it off the event loop so a large
-            # form does not stall other requests on this worker.
             from .concurrency import run_in_threadpool
 
-            return await run_in_threadpool(_multipart_form, content_type, body)
+            return await run_in_threadpool(
+                _multipart_form,
+                content_type,
+                await self.body(),
+                max_files,
+                max_fields,
+                max_part_size,
+            )
         return FormData()
 
     async def close(self) -> None:
-        """Release request resources; the server owns the buffered body."""
+        if "_form" in self.__dict__:
+            await self._form.close()
 
     def _find_invocation(self):
         invocation = self.__dict__.get("_invocation")
@@ -593,6 +867,11 @@ class Request:
         custom = self.__dict__.get("_receive")
         if custom is not None:
             return await custom()
+        if (
+            "_scope_body_pending" in self.__dict__
+            and "_invocation" not in self.__dict__
+        ):
+            raise RuntimeError("Receive channel has not been made available")
         if not self.__dict__.get("_received_body", False):
             self._received_body = True
             invocation = self._find_invocation()
@@ -646,42 +925,18 @@ class Request:
             scope = self._scope = build_scope(self)
         return scope
 
-    @property
-    def session(self) -> dict[str, Any]:
-        """The session dictionary that ``SessionMiddleware`` provides."""
-        scope = self.scope
-        if "session" not in scope:
-            raise AssertionError(
-                "SessionMiddleware must be installed to access request.session"
-            )
-        return scope["session"]
-
-    @property
-    def auth(self) -> Any:
-        """The credentials that ``AuthenticationMiddleware`` provides."""
-        scope = self.scope
-        if "auth" not in scope:
-            raise AssertionError(
-                "AuthenticationMiddleware must be installed to access request.auth"
-            )
-        return scope["auth"]
-
-    @property
-    def user(self) -> Any:
-        """The user that ``AuthenticationMiddleware`` provides."""
-        scope = self.scope
-        if "user" not in scope:
-            raise AssertionError(
-                "AuthenticationMiddleware must be installed to access request.user"
-            )
-        return scope["user"]
-
     async def json(self) -> Any:
         """Parse with the installed runtime's JSON contract and safe 422 errors."""
         try:
-            if _native_parse_json is not None:
-                return _native_parse_json(self._body)
-            return self._json_fallback()
+            if "_json" not in self.__dict__:
+                if self.__dict__.get("_scope_body_pending"):
+                    await self.body()
+                self._json = (
+                    _native_parse_json(self._body)
+                    if _native_parse_json is not None
+                    else self._json_fallback()
+                )
+            return self._json
         except (ValueError, RecursionError) as error:
             raise RequestValidationError(
                 [{"type": "json_invalid", "loc": ["body"], "msg": "Invalid JSON body"}]
@@ -1010,7 +1265,13 @@ def _part_headers(block: bytes) -> tuple[dict[str, str], str, str | None, str | 
     return dict(lines), field, filename, content_type
 
 
-def _multipart_form(content_type: str, body: bytes) -> FormData:
+def _multipart_form(
+    content_type: str,
+    body: bytes,
+    max_files: float = 1000,
+    max_fields: float = 1000,
+    max_part_size: int | None = None,
+) -> FormData:
     """Parse a buffered ``multipart/form-data`` body into ``FormData``.
 
     Part headers follow the native parser's grammar exactly, so this and
@@ -1019,11 +1280,19 @@ def _multipart_form(content_type: str, body: bytes) -> FormData:
     codec is never looked up.
     """
     fields: list[tuple[str, Any]] = []
+    files = 0
     for block, payload in _multipart_parts(content_type, body):
         headers, name, filename, part_type = _part_headers(block)
         if filename is None:
+            if len(fields) - files >= max_fields:
+                raise HTTPException(400, "Too many form fields")
+            if max_part_size is not None and len(payload) > max_part_size:
+                raise HTTPException(400, "Form field too large")
             fields.append((name, payload.decode("utf-8", errors="replace")))
         else:
+            files += 1
+            if files > max_files:
+                raise HTTPException(400, "Too many form files")
             fields.append((name, UploadFile(filename, part_type, headers, payload)))
     return FormData(fields)
 

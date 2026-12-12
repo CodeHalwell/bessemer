@@ -68,14 +68,14 @@ const BROTLI_WINDOW: u32 = 22;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Coding {
-    Gzip,
+    Gzip(u32),
     Brotli,
 }
 
 impl Coding {
     fn name(self) -> &'static str {
         match self {
-            Self::Gzip => "gzip",
+            Self::Gzip(_) => "gzip",
             Self::Brotli => "br",
         }
     }
@@ -84,6 +84,7 @@ impl Coding {
 #[derive(Debug)]
 pub(crate) struct Compression {
     gzip: bool,
+    gzip_level: u32,
     br: bool,
     min_size: u64,
 }
@@ -119,7 +120,7 @@ impl Compression {
         };
         if let Some(key) = config
             .keys()
-            .find(|key| !matches!(key.as_str(), "gzip" | "br" | "min_size"))
+            .find(|key| !matches!(key.as_str(), "gzip" | "br" | "min_size" | "gzip_level"))
         {
             return Err(format!("compression contains unsupported setting {key}"));
         }
@@ -140,7 +141,19 @@ impl Compression {
                 .filter(|size| *size <= 1 << 30)
                 .ok_or("compression min_size must be an integer from 0 to 1073741824")?,
         };
-        Ok(Self { gzip, br, min_size })
+        let gzip_level = match config.get("gzip_level") {
+            None => GZIP_LEVEL,
+            Some(value) => value
+                .as_u64()
+                .filter(|level| *level <= 9)
+                .ok_or("gzip_level must be between 0 and 9")? as u32,
+        };
+        Ok(Self {
+            gzip,
+            gzip_level,
+            br,
+            min_size,
+        })
     }
 
     /// The coding to use for a request, if the client accepts one we offer.
@@ -178,7 +191,7 @@ impl Compression {
         if self.br && accepted(br) && (!self.gzip || br_quality >= gzip_quality) {
             Some(Coding::Brotli)
         } else if self.gzip && accepted(gzip) {
-            Some(Coding::Gzip)
+            Some(Coding::Gzip(self.gzip_level))
         } else if self.br && accepted(br) {
             Some(Coding::Brotli)
         } else {
@@ -734,9 +747,9 @@ impl Encoder {
     fn new(coding: Coding, capacity: usize) -> Self {
         let output = Vec::with_capacity(capacity);
         match coding {
-            Coding::Gzip => Self::Gzip(Box::new(flate2::write::GzEncoder::new(
+            Coding::Gzip(level) => Self::Gzip(Box::new(flate2::write::GzEncoder::new(
                 output,
-                flate2::Compression::new(GZIP_LEVEL),
+                flate2::Compression::new(level),
             ))),
             Coding::Brotli => Self::Brotli(Box::new(brotli::CompressorWriter::new(
                 output,
@@ -955,9 +968,12 @@ mod tests {
         assert_eq!(both.negotiate(&accept("gzip, br")), Some(Coding::Brotli));
         assert_eq!(
             both.negotiate(&accept("gzip;q=1, br;q=0.5")),
-            Some(Coding::Gzip)
+            Some(Coding::Gzip(GZIP_LEVEL))
         );
-        assert_eq!(both.negotiate(&accept("br;q=0, gzip")), Some(Coding::Gzip));
+        assert_eq!(
+            both.negotiate(&accept("br;q=0, gzip")),
+            Some(Coding::Gzip(GZIP_LEVEL))
+        );
         assert_eq!(both.negotiate(&accept("*")), Some(Coding::Brotli));
         assert_eq!(both.negotiate(&accept("*;q=0")), None);
         assert_eq!(both.negotiate(&accept("identity")), None);
@@ -965,7 +981,7 @@ mod tests {
         let gzip_only = config(serde_json::json!({"br": false}));
         assert_eq!(
             gzip_only.negotiate(&accept("br, gzip;q=0.1")),
-            Some(Coding::Gzip)
+            Some(Coding::Gzip(GZIP_LEVEL))
         );
         assert_eq!(gzip_only.negotiate(&accept("br")), None);
     }
@@ -1010,7 +1026,7 @@ mod tests {
     async fn buffered_bodies_round_trip_and_small_ones_are_left_alone() {
         let compression = config(serde_json::json!({"min_size": 16}));
         let text = "hello compression ".repeat(200);
-        for coding in [Coding::Gzip, Coding::Brotli] {
+        for coding in [Coding::Gzip(GZIP_LEVEL), Coding::Brotli] {
             let mut original = response(Body::from(text.clone()), "text/plain");
             original
                 .headers_mut()
@@ -1022,14 +1038,14 @@ mod tests {
             let body = encoded.into_body().collect().await.unwrap().to_bytes();
             assert!(body.len() < text.len());
             let decoded = match coding {
-                Coding::Gzip => gunzip(&body),
+                Coding::Gzip(_) => gunzip(&body),
                 Coding::Brotli => unbrotli(&body),
             };
             assert_eq!(decoded, text.as_bytes());
         }
         let small = compression
             .apply(
-                Some(Coding::Gzip),
+                Some(Coding::Gzip(GZIP_LEVEL)),
                 response(Body::from("tiny"), "text/plain"),
                 &roomy(),
             )
@@ -1038,7 +1054,7 @@ mod tests {
         assert_eq!(small.headers()[header::VARY], "Accept-Encoding");
         let image = compression
             .apply(
-                Some(Coding::Gzip),
+                Some(Coding::Gzip(GZIP_LEVEL)),
                 response(Body::from(text.clone()), "image/png"),
                 &roomy(),
             )
@@ -1051,7 +1067,7 @@ mod tests {
             HeaderValue::from_static("public, no-transform"),
         );
         let opted_out = compression
-            .apply(Some(Coding::Gzip), opted_out, &roomy())
+            .apply(Some(Coding::Gzip(GZIP_LEVEL)), opted_out, &roomy())
             .await;
         assert!(!opted_out.headers().contains_key(header::CONTENT_ENCODING));
     }
@@ -1065,7 +1081,7 @@ mod tests {
                 .iter()
                 .map(|chunk| Bytes::from_static(chunk.as_bytes())),
         );
-        for coding in [Coding::Gzip, Coding::Brotli] {
+        for coding in [Coding::Gzip(GZIP_LEVEL), Coding::Brotli] {
             let encoded = compression
                 .apply(
                     Some(coding),
@@ -1085,7 +1101,7 @@ mod tests {
                     // Each flushed prefix already decodes to everything sent so far.
                     let expected = chunks[..frames].concat();
                     let prefix = match coding {
-                        Coding::Gzip => {
+                        Coding::Gzip(_) => {
                             let mut output = Vec::new();
                             let _ = flate2::read::GzDecoder::new(&received[..])
                                 .read_to_end(&mut output);
@@ -1102,7 +1118,7 @@ mod tests {
                 }
             }
             let decoded = match coding {
-                Coding::Gzip => gunzip(&received),
+                Coding::Gzip(_) => gunzip(&received),
                 Coding::Brotli => unbrotli(&received),
             };
             assert_eq!(decoded, chunks.concat().as_bytes());
@@ -1123,7 +1139,7 @@ mod tests {
             Bytes::from_static(b" tail"),
         ];
         let expected = chunks.concat();
-        for coding in [Coding::Gzip, Coding::Brotli] {
+        for coding in [Coding::Gzip(GZIP_LEVEL), Coding::Brotli] {
             let encoded = compression
                 .apply(
                     Some(coding),
@@ -1137,7 +1153,7 @@ mod tests {
             let received = encoded.into_body().collect().await.unwrap().to_bytes();
             assert!(received.len() < expected.len() / 10);
             let decoded = match coding {
-                Coding::Gzip => gunzip(&received),
+                Coding::Gzip(_) => gunzip(&received),
                 Coding::Brotli => unbrotli(&received),
             };
             assert_eq!(decoded, expected);
@@ -1163,7 +1179,7 @@ mod tests {
                 .extensions_mut()
                 .insert(crate::ProcessingDeadline(deadline));
             let result = compression
-                .apply(Some(Coding::Gzip), original, &roomy())
+                .apply(Some(Coding::Gzip(GZIP_LEVEL)), original, &roomy())
                 .await;
             assert_eq!(result.status(), status);
             assert_eq!(
@@ -1216,7 +1232,7 @@ mod tests {
             .collect();
         let budget = ByteBudget::new(100_000);
         let encoded = compression
-            .apply(Some(Coding::Gzip), file_like(&text), &budget)
+            .apply(Some(Coding::Gzip(GZIP_LEVEL)), file_like(&text), &budget)
             .await;
         assert_eq!(encoded.headers()[header::CONTENT_ENCODING], "gzip");
         // Compressed whole: one frame of known length.
@@ -1232,7 +1248,7 @@ mod tests {
         let owned = budget.own(text.clone().into_bytes()).unwrap();
         let encoded = compression
             .apply(
-                Some(Coding::Gzip),
+                Some(Coding::Gzip(GZIP_LEVEL)),
                 response(Body::from(owned), "text/css"),
                 &budget,
             )
@@ -1249,7 +1265,7 @@ mod tests {
         let text = "body { margin: 0 } ".repeat(2_000);
         let budget = ByteBudget::new(text.len() - 1);
         let encoded = compression
-            .apply(Some(Coding::Gzip), file_like(&text), &budget)
+            .apply(Some(Coding::Gzip(GZIP_LEVEL)), file_like(&text), &budget)
             .await;
         assert_eq!(encoded.headers()[header::CONTENT_ENCODING], "gzip");
         // A stream: its length is not known ahead, and nothing is reserved.
@@ -1286,7 +1302,7 @@ mod tests {
             .headers_mut()
             .insert(header::ETAG, HeaderValue::from_static("\"tag\""));
         let result = compression
-            .apply(Some(Coding::Gzip), original, &roomy())
+            .apply(Some(Coding::Gzip(GZIP_LEVEL)), original, &roomy())
             .await;
         assert_eq!(result.status(), StatusCode::INTERNAL_SERVER_ERROR);
         assert!(!result.headers().contains_key(header::ETAG));
@@ -1330,7 +1346,7 @@ mod tests {
         let held = hold_slots().await;
         // Just under the threshold, a whole body is compressed inline...
         let small = std::pin::pin!(compression.apply(
-            Some(Coding::Gzip),
+            Some(Coding::Gzip(GZIP_LEVEL)),
             response(Body::from(text(OFFLOAD_MIN - 1)), "text/plain"),
             &budget,
         ));
@@ -1341,7 +1357,7 @@ mod tests {
         assert_eq!(gunzip(&small), text(OFFLOAD_MIN - 1));
         // ...and at it, the body waits for a slot on the blocking pool.
         let mut large = std::pin::pin!(compression.apply(
-            Some(Coding::Gzip),
+            Some(Coding::Gzip(GZIP_LEVEL)),
             response(Body::from(text(OFFLOAD_MIN)), "text/plain"),
             &budget,
         ));
@@ -1351,7 +1367,7 @@ mod tests {
         let chunks = [text(4096), text(64 * 1024)];
         let mut stream = compression
             .apply(
-                Some(Coding::Gzip),
+                Some(Coding::Gzip(GZIP_LEVEL)),
                 response(
                     Body::new(futures_stream(chunks.clone().into_iter())),
                     "text/plain",
@@ -1380,7 +1396,7 @@ mod tests {
         let held = hold_slots().await;
         let mut stream = compression
             .apply(
-                Some(Coding::Gzip),
+                Some(Coding::Gzip(GZIP_LEVEL)),
                 response(
                     Body::new(futures_stream(chunks.clone().into_iter())),
                     "text/plain",
@@ -1496,7 +1512,7 @@ mod tests {
                 4096,
                 false,
                 none,
-                Some(Coding::Gzip),
+                Some(Coding::Gzip(GZIP_LEVEL)),
                 "W/\"v1\"",
                 true,
             ),
@@ -1516,7 +1532,7 @@ mod tests {
                 10,
                 false,
                 none,
-                Some(Coding::Gzip),
+                Some(Coding::Gzip(GZIP_LEVEL)),
                 "\"v1\"",
                 true,
             ),
@@ -1526,7 +1542,7 @@ mod tests {
                 4096,
                 false,
                 none,
-                Some(Coding::Gzip),
+                Some(Coding::Gzip(GZIP_LEVEL)),
                 "\"v1\"",
                 false,
             ),
@@ -1535,7 +1551,7 @@ mod tests {
                 4096,
                 true,
                 none,
-                Some(Coding::Gzip),
+                Some(Coding::Gzip(GZIP_LEVEL)),
                 "\"v1\"",
                 false,
             ),
@@ -1544,7 +1560,7 @@ mod tests {
                 4096,
                 false,
                 no_transform,
-                Some(Coding::Gzip),
+                Some(Coding::Gzip(GZIP_LEVEL)),
                 "\"v1\"",
                 false,
             ),
@@ -1574,9 +1590,11 @@ mod tests {
         let own = revalidation(StatusCode::NOT_MODIFIED, "\"v1\"", &[]);
         let weak = HeaderValue::from_static("W/\"v1\"");
         let own = compression
-            .complete(Some(Coding::Gzip), Some(&weak), own, &roomy())
+            .complete(Some(Coding::Gzip(GZIP_LEVEL)), Some(&weak), own, &roomy())
             .await;
-        let own = compression.apply(Some(Coding::Gzip), own, &roomy()).await;
+        let own = compression
+            .apply(Some(Coding::Gzip(GZIP_LEVEL)), own, &roomy())
+            .await;
         assert_eq!(own.headers()[header::ETAG], "\"v1\"");
         assert!(!own.headers().contains_key(header::VARY));
     }
@@ -1611,12 +1629,12 @@ mod tests {
         };
         // (coding, If-None-Match, whether it is sent again, the weak argument)
         for (coding, if_none_match, again) in [
-            (Some(Coding::Gzip), "W/\"v1\"", None),
-            (Some(Coding::Gzip), "\"x\", W/\"v1\"", None),
-            (Some(Coding::Gzip), "*", None),
+            (Some(Coding::Gzip(GZIP_LEVEL)), "W/\"v1\"", None),
+            (Some(Coding::Gzip(GZIP_LEVEL)), "\"x\", W/\"v1\"", None),
+            (Some(Coding::Gzip(GZIP_LEVEL)), "*", None),
             (None, "\"v1\"", None),
             // The client holds the identity representation, but is sent gzip.
-            (Some(Coding::Gzip), "\"v1\"", Some(true)),
+            (Some(Coding::Gzip(GZIP_LEVEL)), "\"v1\"", Some(true)),
             // The client holds the compressed variant, but is sent identity.
             (None, "W/\"v1\"", Some(false)),
         ] {
@@ -1661,7 +1679,10 @@ mod tests {
         assert_eq!(headers[header::VARY], "Accept-Encoding");
         assert!(!headers.contains_key(header::CONTENT_LENGTH));
         assert!(!headers.contains_key(header::ACCEPT_RANGES));
-        for (mut response, coding) in [(head("10"), Some(Coding::Gzip)), (head("4096"), None)] {
+        for (mut response, coding) in [
+            (head("10"), Some(Coding::Gzip(GZIP_LEVEL))),
+            (head("4096"), None),
+        ] {
             assert!(!compression.prepare_head(coding, &mut response));
             let headers = response.headers();
             assert!(!headers.contains_key(header::CONTENT_ENCODING));

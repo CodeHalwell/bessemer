@@ -129,7 +129,9 @@ Bessemer builds the route table and handler signatures at startup. Rust
 matches the route and handles supported scalar and JSON work. Your handler
 and dependency functions execute in Python, and Pydantic handles model
 validation when the route needs its full semantics. You can mount an ASGI
-app to keep existing routes available while you port others.
+app to keep existing routes available while you port others. With
+`bessemer[asgi]` installed, you can also serve Bessemer through an
+[external asyncio ASGI server](https://github.com/CodeHalwell/bessemer/blob/main/docs/application-api.md#external-asgi-hosting).
 [FastAPI compatibility and porting guide](https://github.com/CodeHalwell/bessemer/blob/main/docs/fastapi-parity.md)
 
 ## Run it under load

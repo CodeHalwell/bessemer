@@ -46,23 +46,25 @@ def build_scope(request, *, root_path: str | None = None) -> dict[str, Any]:
     client = request._client
     if root_path is None:
         root_path = getattr(request.app, "_mount_prefix", lambda: "")()
+    test_root = request.__dict__.get("_testclient_root", "")
     return {
         "type": "http",
+        "app": request.app,
+        "path_params": dict(request.path_params),
         "asgi": _ASGI,
         "http_version": request.http_version,
         "method": request.method,
         "scheme": request.scheme,
         # The native request path keeps its percent-escapes; ASGI's ``path``
         # is decoded and ``raw_path`` keeps the bytes as sent.
-        "path": unquote(_root_path(request) + path),
+        "path": unquote(path if test_root else _root_path(request) + path),
         "raw_path": path.encode("latin-1", errors="replace"),
         "query_string": query.encode("latin-1") if query else b"",
-        "root_path": root_path,
-        "headers": [
-            (name.encode("latin-1"), value.encode("latin-1"))
-            for name, value in request.headers._items
-        ],
-        "client": None if client is None else (str(client), 0),
+        "root_path": test_root + root_path,
+        "headers": request.headers.raw,
+        "client": None
+        if client is None
+        else (str(client), getattr(client, "port", None) or 0),
         "server": None,
         "state": request.state.__dict__,
         "extensions": {},
@@ -342,6 +344,31 @@ def _encode_json(value: Any, limit: int | None) -> bytes:
     ).encode("utf-8")
 
 
+async def _send_stream(body, status, headers, scope, send, close_stream):
+    # The stream owns the route's dependency exit stack: if the client
+    # leaves or middleware fails at any send, close it to completion
+    # before the failure propagates.
+    try:
+        if body._asgi_length is not None:
+            headers.append((b"content-length", str(body._asgi_length).encode("ascii")))
+        await send(
+            {"type": "http.response.start", "status": status, "headers": headers}
+        )
+        if scope is not None and scope["method"] == "HEAD":
+            await close_stream(body)
+        else:
+            while (chunk := await body.next_asgi()) is not None:
+                sent = send(
+                    {"type": "http.response.body", "body": chunk, "more_body": True}
+                )
+                del chunk
+                await sent
+        await send({"type": "http.response.body", "body": b"", "more_body": False})
+    except BaseException:
+        await close_stream(body)
+        raise
+
+
 async def send_envelope(
     envelope,
     send,
@@ -371,31 +398,7 @@ async def send_envelope(
     ):
         headers.append(_JSON_TYPE)
     if kind == "stream":
-        # The stream owns the route's dependency exit stack: if the client
-        # leaves or middleware fails at any send, close it to completion
-        # before the failure propagates.
-        try:
-            if body._asgi_length is not None:
-                headers.append(
-                    (b"content-length", str(body._asgi_length).encode("ascii"))
-                )
-            await send(
-                {"type": "http.response.start", "status": status, "headers": headers}
-            )
-            if scope is not None and scope["method"] == "HEAD":
-                await close_stream(body)
-            else:
-                while (chunk := await body.next_asgi()) is not None:
-                    sent = send(
-                        {"type": "http.response.body", "body": chunk, "more_body": True}
-                    )
-                    del chunk
-                    await sent
-            await send({"type": "http.response.body", "body": b"", "more_body": False})
-        except BaseException:
-            await close_stream(body)
-            raise
-        return
+        return await _send_stream(body, status, headers, scope, send, close_stream)
     if kind == "file":
         try:
             # Select the representation before middleware sees response.start.
@@ -437,7 +440,10 @@ async def send_envelope(
         body = _encode_json(body, limit)
     else:
         body = bytes(body)
-    headers.append((b"content-length", str(len(body)).encode("latin-1")))
+    if status in (204, 205, 304):
+        body = b""
+    if status not in (204, 304):
+        headers.append((b"content-length", str(len(body)).encode("latin-1")))
     await send({"type": "http.response.start", "status": status, "headers": headers})
     await send({"type": "http.response.body", "body": body, "more_body": False})
 

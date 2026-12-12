@@ -7,10 +7,12 @@ import collections
 import enum
 import functools
 import json
+import math
 from collections.abc import AsyncIterator, Iterable, Mapping
 from typing import Any
 
-from .request import Request
+from .dependencies import DependencyResolver
+from .request import HTTPConnection, Request, RequestValidationError
 from .responses import jsonable
 
 try:
@@ -19,6 +21,103 @@ except ImportError:
     _native_parse_json = None
 
 _TEXT, _BINARY, _CLOSE = 1, 2, 8
+
+
+def _boolean(value: str) -> bool:
+    value = value.lower()
+    if value in ("1", "true", "t", "yes", "y", "on"):
+        return True
+    if value in ("0", "false", "f", "no", "n", "off"):
+        return False
+    raise ValueError("Expected a boolean")
+
+
+def _number(value: str) -> float:
+    number = float(value)
+    if not math.isfinite(number):
+        raise ValueError("Expected a finite number")
+    return number
+
+
+def _handshake_parser(parameter):
+    kind = parameter["type"]
+    if kind == "str":
+        return str
+    try:
+        from pydantic_core import SchemaValidator
+    except ImportError:
+        return {"bool": _boolean, "float": _number, "int": int}[kind]
+    schema = {"type": kind, **parameter.get("constraints", {})}
+    if kind == "float":
+        schema["allow_inf_nan"] = False
+    return SchemaValidator(schema).validate_python
+
+
+def _handshake_bindings(route, plan):
+    bindings = plan.bindings
+    if plan is route.plan:
+        bindings = (*route.before, *bindings)
+    # Query models and sequences are compiled as internal extractors with
+    # no dependency cache key. Validate these after the declared dependencies.
+    children = []
+    extractors = []
+    for binding in bindings:
+        if binding.kind == "input":
+            continue
+        if (
+            binding.kind == "dependency"
+            and route.dependencies[binding.dependency].key is None
+        ):
+            extractors.append(binding)
+        else:
+            children.append(binding)
+    return (*children, *extractors)
+
+
+def _handshake_inputs(route):
+    """Keep each callable's inputs with that node of the dependency graph."""
+    fields = {item["name"]: item for item in route.declaration["parameters"]}
+    order = ("path", "query", "header", "cookie")
+    inputs = {}
+    for plan in (*route.dependencies, route.plan):
+        parameters = []
+        for binding in plan.bindings:
+            if binding.kind == "input":
+                field = fields[binding.key]
+                parse = _handshake_parser(field)
+                validate = route.input_validators.get(binding.key)
+                parameters.append((binding.name, field, parse, validate))
+        parameters.sort(key=lambda item: order.index(item[1]["source"]))
+        inputs[plan.id] = _handshake_bindings(route, plan), parameters
+    return inputs
+
+
+class _WebSocketResolver(DependencyResolver):
+    """Solve children before validating the inputs of their parent callable."""
+
+    async def handshake(self, websocket, inputs):
+        self.websocket = websocket
+        self.inputs = inputs
+        return await self.arguments_for(self.route.plan)
+
+    async def arguments_for(self, plan):
+        arguments = {}
+        errors = []
+        bindings, parameters = self.inputs[plan.id]
+        for binding in bindings:
+            try:
+                value = await self.binding(binding)
+            except RequestValidationError as error:
+                # A missing input skips this child. Still visit siblings so
+                # their checks can run and their validation errors accumulate.
+                errors.extend(error.errors())
+            else:
+                if binding.name:
+                    arguments[binding.name] = value
+        arguments.update(self.websocket._arguments(parameters, errors))
+        if errors:
+            raise RequestValidationError(errors)
+        return arguments
 
 
 class WebSocketState(enum.IntEnum):
@@ -74,7 +173,7 @@ def _on_loop(loop, callback, *args) -> None:
         loop.call_soon_threadsafe(callback, *args)
 
 
-class WebSocket:
+class WebSocket(HTTPConnection):
     """One accepted (or pending) WebSocket connection.
 
     Messages arrive whole and already validated: text is UTF-8 checked in Rust
@@ -82,7 +181,33 @@ class WebSocket:
     when more than 1 MiB is queued for a slow client.
     """
 
-    def __init__(self, channel, request: Request, loop: asyncio.AbstractEventLoop):
+    def __init__(
+        self,
+        channel=None,
+        request=None,
+        loop=None,
+        *,
+        scope=None,
+        receive=None,
+        send=None,
+    ):
+        if isinstance(channel, dict):
+            scope = channel
+            if receive is None:
+                receive = request
+            if send is None:
+                send = loop
+        self._asgi = None
+        if scope is not None:
+            from starlette.websockets import WebSocket as ASGISocket
+
+            if not callable(receive) or not callable(send):
+                raise TypeError("ASGI WebSocket requires receive and send")
+            self._asgi = ASGISocket(scope, receive, send)
+            self._scope = scope
+            request = Request(scope=scope)
+        elif request is None and (channel is None or loop is None):
+            raise TypeError("WebSocket requires an ASGI scope or a native channel")
         self._channel = channel
         self.request = request
         self._loop = loop
@@ -92,8 +217,92 @@ class WebSocket:
         self._waiters: list[asyncio.Future] | None = None
         self._accepted = False
         self._close_code: int | None = None
+        self._close_reason = ""
         self.client_state = WebSocketState.CONNECTING
         self.application_state = WebSocketState.CONNECTING
+
+    async def _asgi_call(self, method, *args, **kwargs):
+        from starlette.websockets import WebSocketDisconnect as Disconnected
+
+        try:
+            return await getattr(self._asgi, method)(*args, **kwargs)
+        except Disconnected as exc:
+            raise WebSocketDisconnect(exc.code, exc.reason) from exc
+        finally:
+            self.application_state = WebSocketState[self._asgi.application_state.name]
+            self.client_state = WebSocketState[self._asgi.client_state.name]
+            self._accepted = self.application_state == WebSocketState.CONNECTED
+
+    async def send_denial_response(self, response):
+        """Refuse an unaccepted connection with an HTTP response."""
+        if self._asgi is not None:
+            return await self._asgi_call("send_denial_response", response)
+        if self.application_state != WebSocketState.CONNECTING:
+            raise RuntimeError("WebSocket already accepted or closed")
+        from .responses import Response
+
+        # Buffered Bessemer responses work without the optional ASGI packages.
+        if (
+            isinstance(response, Response)
+            and type(response).__call__ is Response.__call__
+        ):
+            body = response.body
+            self._start_denial(response.status_code, response.raw_headers)
+            self._denial_body(body, False)
+            if response.background is not None:
+                await response.background()
+            return
+        await response(self.scope, self.receive_asgi, self.send)
+
+    def _start_denial(self, status, headers):
+        if self.application_state != WebSocketState.CONNECTING:
+            raise RuntimeError("WebSocket already accepted or closed")
+        self._channel.deny_start(status, list(headers))
+        self.application_state = WebSocketState.RESPONSE
+
+    def _denial_body(self, body, more):
+        if self.application_state != WebSocketState.RESPONSE:
+            raise RuntimeError("WebSocket denial response has not started")
+        if not isinstance(body, (bytes, bytearray, memoryview)):
+            raise TypeError("WebSocket denial body requires bytes")
+        try:
+            self._channel.deny_body(bytes(body), more)
+        except RuntimeError:
+            self.application_state = WebSocketState.DISCONNECTED
+            raise
+        if not more:
+            self.application_state = WebSocketState.DISCONNECTED
+
+    def _input(self, source: str, alias: str):
+        if source == "path":
+            return self.path_params.get(alias)
+        if source == "query":
+            return self.query_params.get(alias)
+        if source == "header":
+            values = self.headers.getlist(alias)
+            if len(values) > 1:
+                raise ValueError("Repeated scalar header")
+            return values[0] if values else None
+        return self.cookies.get(alias)
+
+    def _arguments(self, fields, errors):
+        from .worker import Worker
+
+        values = {}
+        for name, field, parse, validate in fields:
+            location = [field["source"], field["alias"]]
+            try:
+                raw = self._input(*location)
+                if raw is None and field["required"]:
+                    errors.append(
+                        {"type": "missing", "loc": location, "msg": "Field required"}
+                    )
+                    continue
+                value = field["default"] if raw is None else parse(raw)
+                values[name] = validate(value) if validate else value
+            except (TypeError, ValueError) as error:
+                errors.extend(Worker._details(error, location, "Invalid request input"))
+        return values
 
     @property
     def scope(self) -> dict[str, Any]:
@@ -101,6 +310,10 @@ class WebSocket:
         if scope is None:
             scope = dict(self.request.scope)
             scope["type"] = "websocket"
+            scope["extensions"] = {
+                **scope.get("extensions", {}),
+                "websocket.http.response": {},
+            }
             scope["scheme"] = "wss" if self.request.scheme in ("https", "wss") else "ws"
             scope["subprotocols"] = [
                 item.strip()
@@ -174,6 +387,8 @@ class WebSocket:
     ) -> None:
         if self._accepted:
             raise RuntimeError("WebSocket is already accepted")
+        if self.application_state != WebSocketState.CONNECTING:
+            raise RuntimeError("WebSocket handshake is no longer pending")
         raw_headers: list[tuple[bytes, bytes]] | None = None
         if headers is not None:
             pairs = headers.items() if isinstance(headers, Mapping) else headers
@@ -184,6 +399,10 @@ class WebSocket:
                 )
                 for k, v in pairs
             ]
+        if self._asgi is not None:
+            return await self._asgi_call(
+                "accept", subprotocol=subprotocol, headers=raw_headers
+            )
         deliver = functools.partial(_on_loop, self._loop, self._push)
         if raw_headers:
             self._channel.accept(deliver, subprotocol, raw_headers)
@@ -209,13 +428,16 @@ class WebSocket:
         if not self._queue:
             if self._close_code is not None:
                 self.client_state = WebSocketState.DISCONNECTED
-                raise WebSocketDisconnect(self._close_code)
+                raise WebSocketDisconnect(self._close_code, self._close_reason)
             return None
         kind, payload = message = self._queue.popleft()
         if kind == _CLOSE:
-            self._close_code = payload
+            if isinstance(payload, tuple):
+                self._close_code, self._close_reason = payload
+            else:
+                self._close_code = payload
             self.client_state = WebSocketState.DISCONNECTED
-            raise WebSocketDisconnect(payload)
+            raise WebSocketDisconnect(self._close_code, self._close_reason)
         self._channel.ack(1)
         return message
 
@@ -233,8 +455,15 @@ class WebSocket:
     # Each receive awaits the arrival future itself, so a waiting receive is
     # one coroutine frame for the loop to resume, not two.
 
-    async def receive(self) -> str | bytes:
-        """Return the next message as ``str`` (text) or ``bytes`` (binary)."""
+    async def receive(self, *, asgi: bool = False) -> str | bytes | dict[str, Any]:
+        """Return the next native payload, or an ASGI event with ``asgi=True``.
+
+        A socket constructed directly from an ASGI scope always returns events.
+        """
+        if self._asgi is not None:
+            return await self._asgi_call("receive")
+        if asgi:
+            return await self.receive_asgi()
         while (message := self._take()) is None:
             waiter = self._waiter()
             try:
@@ -243,7 +472,29 @@ class WebSocket:
                 self._forget(waiter)
         return message[1]
 
+    async def receive_asgi(self) -> dict[str, Any]:
+        """Receive an ASGI connect, data or disconnect event on either transport."""
+        if self._asgi is not None:
+            return await self._asgi_call("receive")
+        if self.client_state == WebSocketState.CONNECTING:
+            self.client_state = WebSocketState.CONNECTED
+            return {"type": "websocket.connect"}
+        if self.client_state == WebSocketState.DISCONNECTED:
+            raise RuntimeError("Cannot receive after a disconnect message")
+        try:
+            data = await self.receive()
+        except WebSocketDisconnect as error:
+            return {
+                "type": "websocket.disconnect",
+                "code": error.code,
+                "reason": error.reason,
+            }
+        key = "text" if isinstance(data, str) else "bytes"
+        return {"type": "websocket.receive", key: data}
+
     async def receive_text(self) -> str:
+        if self._asgi is not None:
+            return await self._asgi_call("receive_text")
         while (message := self._take()) is None:
             waiter = self._waiter()
             try:
@@ -256,6 +507,8 @@ class WebSocket:
         return payload
 
     async def receive_bytes(self) -> bytes:
+        if self._asgi is not None:
+            return await self._asgi_call("receive_bytes")
         while (message := self._take()) is None:
             waiter = self._waiter()
             try:
@@ -279,7 +532,12 @@ class WebSocket:
             return _native_parse_json(data)
         return json.loads(data)
 
+    def _check_send(self) -> None:
+        if self.application_state != WebSocketState.CONNECTED:
+            raise RuntimeError("WebSocket must be connected before sending")
+
     async def _send(self, opcode: int, data: bytes) -> None:
+        self._check_send()
         try:
             wait = self._channel.send(opcode, data)
         except RuntimeError:
@@ -296,8 +554,20 @@ class WebSocket:
         return future
 
     async def send(self, message: Mapping[str, Any]) -> None:
-        """Send an ASGI WebSocket message (``websocket.accept``, ``websocket.send`` or ``websocket.close``)."""
+        """Send an ASGI WebSocket event, including HTTP denial messages."""
+        if self._asgi is not None:
+            return await self._asgi_call("send", message)
         msg_type = message.get("type")
+        if self.application_state == WebSocketState.DISCONNECTED:
+            raise RuntimeError("Cannot send after a close message")
+        if msg_type == "websocket.http.response.body":
+            self._denial_body(message.get("body", b""), message.get("more_body", False))
+            return
+        if self.application_state == WebSocketState.RESPONSE:
+            raise RuntimeError("Expected a websocket.http.response.body message")
+        if msg_type == "websocket.http.response.start":
+            self._start_denial(message["status"], message.get("headers", ()))
+            return
         if msg_type == "websocket.accept":
             await self.accept(
                 subprotocol=message.get("subprotocol"),
@@ -311,6 +581,8 @@ class WebSocket:
             )
             return
         if msg_type == "websocket.send":
+            if self.application_state != WebSocketState.CONNECTED:
+                raise RuntimeError("accept the WebSocket before sending")
             if message.get("text") is not None:
                 await self.send_text(message["text"])
             elif message.get("bytes") is not None:
@@ -321,22 +593,30 @@ class WebSocket:
         raise ValueError(f"Unsupported WebSocket ASGI message type: {msg_type!r}")
 
     async def send_text(self, data: str) -> None:
+        if self._asgi is not None:
+            return await self._asgi_call("send_text", data)
+        self._check_send()
         if not isinstance(data, str):
             raise TypeError("send_text requires str")
         # _send inlined: a send that need not wait completes in this frame.
         try:
             wait = self._channel.send(_TEXT, data.encode("utf-8"))
         except RuntimeError:
+            self.application_state = WebSocketState.DISCONNECTED
             raise WebSocketDisconnect(self._close_code or 1006) from None
         if wait:
             await self._drained()
 
     async def send_bytes(self, data: bytes | bytearray | memoryview) -> None:
+        if self._asgi is not None:
+            return await self._asgi_call("send_bytes", bytes(data))
+        self._check_send()
         if not isinstance(data, (bytes, bytearray, memoryview)):
             raise TypeError("send_bytes requires bytes")
         try:
             wait = self._channel.send(_BINARY, bytes(data))
         except RuntimeError:
+            self.application_state = WebSocketState.DISCONNECTED
             raise WebSocketDisconnect(self._close_code or 1006) from None
         if wait:
             await self._drained()
@@ -347,10 +627,18 @@ class WebSocket:
         encoded = json.dumps(
             jsonable(data), ensure_ascii=False, allow_nan=False, separators=(",", ":")
         ).encode("utf-8")
+        if self._asgi is not None:
+            if mode == "text":
+                return await self.send_text(encoded.decode())
+            return await self.send_bytes(encoded)
         await self._send(_TEXT if mode == "text" else _BINARY, encoded)
 
     async def close(self, code: int = 1000, reason: str = "") -> None:
         """Close the session; before ``accept`` this denies the handshake (403)."""
+        if self._asgi is not None:
+            return await self._asgi_call("close", code, reason)
+        if self.application_state == WebSocketState.RESPONSE:
+            raise RuntimeError("Expected a websocket.http.response.body message")
         try:
             self._channel.close(code, reason)
         except RuntimeError as error:

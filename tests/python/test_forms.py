@@ -13,7 +13,7 @@ def build_app():
 
     @app.post("/login")
     async def login(
-        username: Annotated[str, Form(min_length=1)],
+        username: Annotated[str, Form(min_length=2)],
         age: Annotated[int, Form(ge=0)] = 0,
         remember: bool = Form(False),
     ):
@@ -132,7 +132,8 @@ class FormTests(unittest.TestCase):
             ({}, ["body", "username"], "missing"),
             ({"username": "dan", "age": "old"}, ["body", "age"], "int_parsing"),
             ({"username": "dan", "age": "-1"}, ["body", "age"], "value_error"),
-            ({"username": ""}, ["body", "username"], "value_error"),
+            ({"username": ""}, ["body", "username"], "missing"),
+            ({"username": "x"}, ["body", "username"], "value_error"),
         ):
             with self.subTest(data=data):
                 response = self.client.post("/login", data=data)

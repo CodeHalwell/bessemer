@@ -13,7 +13,8 @@ def generate_unique_id(route: Any) -> str:
     ported application the operation IDs (and generated client method
     names) it had under FastAPI.
     """
-    operation_id = re.sub(r"\W", "_", f"{route.name}{route.path_format}")
+    name = route.name or type(route.endpoint).__name__
+    operation_id = re.sub(r"\W", "_", f"{name}{route.path_format}")
     return f"{operation_id}_{min(route.methods).lower()}"
 
 

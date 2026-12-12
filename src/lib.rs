@@ -169,7 +169,7 @@ struct Parameter {
     kind: Kind,
     required: bool,
     default: Value,
-    /// File parameters that bind every matching part as a list.
+    /// Form or file parameters that bind every matching part as a list.
     many: bool,
     /// Leave an absent optional input out of the arguments, so Python can
     /// tell it from an explicit JSON null (which runs functional validators).
@@ -191,6 +191,7 @@ struct Route {
     redirect_slashes: bool,
     /// Refuse a JSON body sent without a Content-Type.
     strict_content_type: bool,
+    limits: forms::Limits,
     status: u16,
     timeout: Option<Duration>,
     parameters: Vec<Parameter>,
@@ -436,7 +437,18 @@ fn routes_from_python(routes: &Bound<'_, PyAny>, max_connections: usize) -> PyRe
         let root_path = item
             .get_item("root_path")
             .map_or(Ok(String::new()), |v| v.extract())?;
+        let (fields, files, part) = item
+            .get_item("form_limits")
+            .map_or(Ok((None, None, None)), |v| v.extract())?;
         output.push(Route {
+            limits: forms::Limits {
+                body: item
+                    .get_item("max_body_size")
+                    .map_or(Ok(None), |v| v.extract())?,
+                fields,
+                files,
+                part,
+            },
             id,
             path,
             root_path: root_path.clone(),
@@ -546,9 +558,9 @@ fn scalar(parameter: &Parameter, value: &str) -> Result<Argument, Box<Response>>
             .map(Argument::Float),
         Kind::Bool => {
             let is = |word: &str| value.eq_ignore_ascii_case(word);
-            if ["true", "1", "yes", "on"].into_iter().any(is) {
+            if ["true", "1", "yes", "on", "t", "y"].into_iter().any(is) {
                 Some(Argument::Bool(true))
-            } else if ["false", "0", "no", "off"].into_iter().any(is) {
+            } else if ["false", "0", "no", "off", "f", "n"].into_iter().any(is) {
                 Some(Argument::Bool(false))
             } else {
                 None
@@ -1280,6 +1292,7 @@ async fn handle(
                 .and_then(|value| value.to_str().ok())
                 .and_then(|value| value.parse::<usize>().ok())
         };
+        let body_limit = route.limits.body_limit(state.max_body_size);
         let spool_boundary = match (&state.uploads, &form_kind) {
             (Some(_), Some(forms::FormKind::Multipart(boundary)))
                 if route.plan.has_files
@@ -1297,10 +1310,10 @@ async fn handle(
         // a spool slot or any disk is taken.
         let refused = match (&spool_boundary, &state.uploads) {
             (Some(_), Some(settings)) => declared_length()
-                .is_some_and(|length| length as u64 > settings.max_upload_size)
+                .is_some_and(|length| length as u64 > route.limits.upload_limit(settings.max_upload_size))
                 .then_some("Request body exceeds the configured upload limit"),
             _ => (!http_body::Body::is_end_stream(&body)
-                && declared_length().is_some_and(|length| length > state.max_body_size))
+                && declared_length().is_some_and(|length| length > body_limit))
             .then_some("Request body exceeds the configured limit"),
         };
         if let Some(detail) = refused {
@@ -1311,7 +1324,7 @@ async fn handle(
             return response;
         }
         let mut spool_file: Option<Arc<uploads::SpoolFile>> = None;
-        let mut spooled_fields = Vec::new();
+        let mut form_pairs = Vec::new();
         let mut spooled_files = Vec::new();
         let read = match (&spool_boundary, &state.uploads) {
             (Some(boundary), Some(settings)) => {
@@ -1319,7 +1332,8 @@ async fn handle(
                     body,
                     boundary,
                     settings,
-                    state.max_body_size,
+                    route.limits,
+                    body_limit,
                     &state.request_bytes,
                     &mut held,
                 ))
@@ -1327,7 +1341,7 @@ async fn handle(
                 {
                     Ok(spooled) => {
                         spool_file = spooled.file;
-                        spooled_fields = spooled.fields;
+                        form_pairs = spooled.fields;
                         spooled_files = spooled.files;
                         Ok((bytes::Bytes::new(), budget::BytePermit::default()))
                     }
@@ -1368,7 +1382,7 @@ async fn handle(
             _ => {
                 budget::buffer_body(
                     body,
-                    state.max_body_size,
+                    body_limit,
                     &state.request_bytes,
                     &state.body_waits,
                     request.extensions(),
@@ -1412,11 +1426,9 @@ async fn handle(
         }
         let mut body = body;
         let needs_form = route.plan.reads_form;
-        let mut form_fields: HashMap<String, String> = HashMap::new();
         let mut form_files: HashMap<String, Vec<forms::Part>> = HashMap::new();
         let mut shared_body: Option<bytes::Bytes> = None;
         // A spooled body was parsed as it arrived.
-        form_fields.extend(spooled_fields);
         for part in spooled_files {
             if part.filename.as_deref() == Some("") && part.data.is_empty() {
                 continue;
@@ -1426,7 +1438,7 @@ async fn handle(
         if needs_form && !body.is_empty() {
             let parsed = match &form_kind {
                 Some(forms::FormKind::UrlEncoded) => {
-                    forms::parse_urlencoded(&body).map(|fields| (fields, Vec::new()))
+                    route.limits.urlencoded(&body).map(|fields| (fields, Vec::new()))
                 }
                 Some(forms::FormKind::Multipart(boundary)) => {
                     forms::parse_multipart(&body, boundary).and_then(|parts| {
@@ -1434,8 +1446,11 @@ async fn handle(
                         let mut files = Vec::new();
                         for part in parts {
                             if part.filename.is_some() {
+                                route.limits.counts(fields.len(),files.len()+1)?;
                                 files.push(part);
                             } else {
+                                route.limits.counts(fields.len()+1,files.len())?;
+                                route.limits.field_size(part.data.len())?;
                                 let value = std::str::from_utf8(&body[part.data.clone()])
                                     .map_err(|_| "Form fields must be UTF-8")?;
                                 fields.push((part.name, value.to_owned()));
@@ -1455,8 +1470,7 @@ async fn handle(
                 Ok(value) => value,
                 Err(detail) => return error(StatusCode::BAD_REQUEST, detail),
             };
-            // Repeated scalar fields keep the last value, as query strings do.
-            form_fields.extend(fields);
+            form_pairs = fields;
             for part in files {
                 // A browser submits an empty, unnamed part for "no file chosen".
                 if part.filename.as_deref() == Some("") && part.data.is_empty() {
@@ -1468,6 +1482,12 @@ async fn handle(
                 // Uploads borrow the body without copying it.
                 shared_body = Some(std::mem::take(&mut body));
             }
+        }
+        // Group only after parsing and checking limits on every part. A
+        // sequence consumes all occurrences, a scalar consumes the last.
+        let mut form_fields: HashMap<String, Vec<Value>> = HashMap::new();
+        for (name, value) in form_pairs {
+            form_fields.entry(name).or_default().push(Value::String(value));
         }
         let body_count = route.plan.body_count;
         let needs_body = body_count > 0;
@@ -1605,6 +1625,13 @@ async fn handle(
                     body_value.clone()
                 }
                 .map(Argument::Json)
+            } else if parameter.source == Source::Form && parameter.many {
+                if form_files.contains_key(&parameter.alias) {
+                    return invalid(parameter, "string_type", "Expected text", Value::Null);
+                }
+                form_fields
+                    .get(&parameter.alias)
+                    .map(|values| Argument::Json(Value::Array(values.clone())))
             } else {
                 let header_value = match (&parameter.header, parameter.source) {
                     (Some(name), Source::Header) => headers.get(name).map(header_text),
@@ -1629,7 +1656,11 @@ async fn handle(
                 } else if parameter.source == Source::Cookie {
                     cookies.get(&parameter.alias).map(String::as_str)
                 } else if parameter.source == Source::Form {
-                    form_fields.get(&parameter.alias).map(String::as_str)
+                    form_fields
+                        .get(&parameter.alias)
+                        .and_then(|values| values.last())
+                        .and_then(Value::as_str)
+                        .filter(|value| !value.is_empty())
                 } else {
                     query
                         .iter()
@@ -1923,7 +1954,7 @@ async fn handle_websocket(
         Ok(data.unbind())
     };
     websocket::handle(
-        &state.dispatch,
+        state,
         route.id,
         request,
         metadata,
@@ -2646,6 +2677,18 @@ mod tests {
     }
 
     #[test]
+    fn short_boolean_spellings_match_typed_inputs() {
+        let flag = parameter(Source::Query, Kind::Bool);
+        for input in ["t", "T", "y", "Y"] {
+            assert!(matches!(scalar(&flag, input), Ok(Argument::Bool(true))));
+        }
+        for input in ["f", "F", "n", "N"] {
+            assert!(matches!(scalar(&flag, input), Ok(Argument::Bool(false))));
+        }
+        assert!(scalar(&flag, "not a boolean").is_err());
+    }
+
+    #[test]
     fn route_plans_summarise_the_parameters_once() {
         let plain = RoutePlan::new(&[parameter(Source::Query, Kind::Int)], false);
         assert!(!plain.reads_cookies && !plain.has_files && !plain.reads_form);
@@ -2918,7 +2961,7 @@ mod tests {
 
         let budget = budget::ByteBudget::new(1024);
         let compression = Compression::parse(&json!({"min_size": 64})).unwrap();
-        let mode = ResponseMode::Head(compression.preview(Some(Coding::Gzip)));
+        let mode = ResponseMode::Head(compression.preview(Some(Coding::Gzip(6))));
         let response = Python::attach(|py| {
             for envelope in [
                 c"(200, b'{}', (), 'json_bytes')",
@@ -2941,7 +2984,7 @@ mod tests {
         });
         assert_eq!(budget.available(), 0);
         let (head, omit) = compression
-            .prepare_encoded_head(Coding::Gzip, response, &budget)
+            .prepare_encoded_head(Coding::Gzip(6), response, &budget)
             .await;
         assert!(omit);
         assert_eq!(head.headers()[header::CONTENT_ENCODING], "gzip");

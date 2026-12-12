@@ -13,7 +13,7 @@ import time
 import unittest
 from unittest.mock import patch
 
-from bessemer import App, HTTPException
+from bessemer import App, HTTPException, JSONResponse
 from bessemer.executors import ProcessPoolExecutor, ThreadPoolExecutor
 from bessemer.testclient import TestClient
 
@@ -32,6 +32,18 @@ def reject():
     raise HTTPException(
         404, {"error": "not found"}, headers=[("X-Cpu", "one"), ("X-Cpu", "two")]
     )
+
+
+class CodedError(HTTPException):
+    __slots__ = ("code",)
+
+    def __init__(self, code):
+        super().__init__(400, "bad input")
+        self.code = code
+
+
+def reject_with_code():
+    raise CodedError("invalid-input")
 
 
 def cpu_app(executor=None):
@@ -83,6 +95,23 @@ class CPUHttpTests(unittest.TestCase):
             self.assertEqual(following.json(), {"answer": 123})
             self.assertIsNotNone(pool)
             self.assertIs(app._cpu_offload.executor.pool, pool)
+
+    def test_process_exception_preserves_subclass_slots(self):
+        app = cpu_app()
+
+        @app.exception_handler(CodedError)
+        async def handle(request, error):
+            return JSONResponse({"code": error.code}, status_code=error.status_code)
+
+        @app.get("/reject")
+        async def reject_request():
+            await app.run_cpu(reject_with_code)
+
+        with TestClient(app) as client:
+            reply = client.get("/reject")
+            self.assertEqual(
+                (reply.status_code, reply.json()), (400, {"code": "invalid-input"})
+            )
 
     def test_two_event_loops_drain_cpu_executors_cleanly(self):
         for backend in ("process", "thread"):

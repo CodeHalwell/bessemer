@@ -503,6 +503,7 @@ impl RequestTelemetry {
             "OPTIONS" => "OPTIONS",
             "CONNECT" => "CONNECT",
             "TRACE" => "TRACE",
+            "QUERY" => "QUERY",
             _ => "OTHER",
         };
         Self {
@@ -628,7 +629,7 @@ mod tests {
         for route in routes {
             for method in [
                 "GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "TRACE", "CONNECT",
-                "OTHER",
+                "QUERY", "OTHER",
             ] {
                 metrics.observe(route.clone(), method, 200, 0.1);
             }

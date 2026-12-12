@@ -7,6 +7,7 @@ import select
 import signal
 import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from unittest import mock
 
@@ -97,6 +98,34 @@ class TestClientTests(unittest.TestCase):
                     self.assertEqual(
                         client.get("http://testserver" + path).status_code, 307
                     )
+
+    def test_https_override_stays_on_its_own_test_server(self):
+        parent, child = App(), App()
+        parent.mount("/child", child)
+        entered, release = threading.Event(), threading.Event()
+
+        @child.get("/scheme")
+        async def scheme(request: Request):
+            return request.scheme
+
+        @child.get("/hold")
+        async def hold(request: Request):
+            entered.set()
+            await asyncio.to_thread(release.wait, 5)
+            return request.scheme
+
+        with (
+            TestClient(parent, base_url="https://testserver") as secure,
+            TestClient(child) as plain,
+            ThreadPoolExecutor(max_workers=1) as executor,
+        ):
+            pending = executor.submit(secure.get, "/child/hold")
+            try:
+                self.assertTrue(entered.wait(5))
+                self.assertEqual(plain.get("/scheme").json(), "http")
+            finally:
+                release.set()
+            self.assertEqual(pending.result(timeout=5).json(), "https")
 
     def setUp(self):
         self.events = []

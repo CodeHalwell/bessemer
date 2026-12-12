@@ -67,8 +67,10 @@ without rebuilding the VMs. `all` deletes the VMs even if the run fails.
 
 Automatic cleanup removes resources created by the current run. A separate
 `down` verifies the ownership labels on the VMs and the creator ID on their
-placement policy. A reused policy stays in place. Older VMs without ownership
-labels require manual identification and cleanup.
+placement policy. A reused policy stays in place. If both VMs are already gone
+and a benchmark policy remains, verify the creator ID and retry with
+`gcp.sh down RUN_ID`. Older VMs without ownership labels require manual
+identification and cleanup.
 
 ### Why not GitHub Actions
 

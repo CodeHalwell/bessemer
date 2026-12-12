@@ -16,6 +16,7 @@ shutdown run around the tests::
 from __future__ import annotations
 
 import base64
+import codecs
 import hashlib
 import http.client
 import http.cookiejar
@@ -30,11 +31,14 @@ import types
 import urllib.parse
 import urllib.request
 import uuid
+import weakref
 from collections.abc import Iterable, Iterator, Mapping, MutableMapping
+from contextlib import contextmanager, suppress
 from email.message import Message
 from http.cookies import SimpleCookie
 from typing import Any, Self
 
+from .datastructures import URL, Address
 from .websockets import WebSocketDisconnect
 
 __all__ = [
@@ -47,13 +51,27 @@ __all__ = [
 _MISSING: Any = object()
 _REDIRECTS = frozenset({301, 302, 303, 307, 308})
 # Only these may be sent again after a kept-alive connection drops mid-request.
-_IDEMPOTENT = frozenset({"GET", "HEAD", "OPTIONS", "TRACE", "PUT", "DELETE"})
+_IDEMPOTENT = frozenset({"GET", "HEAD", "OPTIONS", "TRACE", "PUT", "DELETE", "QUERY"})
 _STALE = (
     http.client.RemoteDisconnected,
     ConnectionResetError,
     BrokenPipeError,
     ConnectionAbortedError,
 )
+
+
+def _file_part(value):
+    filename, content, content_type = "upload", value, None
+    if isinstance(value, tuple):
+        filename, content, *rest = value
+        content_type = rest[0] if rest else None
+    elif isinstance(getattr(value, "name", None), str) and value.name:
+        filename = os.path.basename(value.name) or "upload"
+    if hasattr(content, "read"):
+        content = content.read()
+    if isinstance(content, str):
+        content = content.encode()
+    return filename, content, content_type
 
 
 def _multipart(data: Mapping[str, Any], files) -> tuple[bytes, str]:
@@ -82,16 +100,7 @@ def _multipart(data: Mapping[str, Any], files) -> tuple[bytes, str]:
             part(f'name="{quoted(name)}"', str(item).encode(), None)
     pairs = files.items() if isinstance(files, Mapping) else files
     for name, value in pairs:
-        filename, content, content_type = "upload", value, None
-        if isinstance(value, tuple):
-            filename, content, *rest = value
-            content_type = rest[0] if rest else None
-        elif isinstance(getattr(value, "name", None), str) and value.name:
-            filename = os.path.basename(value.name) or "upload"
-        if hasattr(content, "read"):
-            content = content.read()
-        if isinstance(content, str):
-            content = content.encode()
+        filename, content, content_type = _file_part(value)
         part(
             f'name="{quoted(name)}"; filename="{quoted(filename)}"',
             bytes(content),
@@ -101,8 +110,55 @@ def _multipart(data: Mapping[str, Any], files) -> tuple[bytes, str]:
     return b"".join(chunks), f"multipart/form-data; boundary={boundary}"
 
 
+class _ResponseHeaders(Message):
+    def get_list(self, name: str, split_commas: bool = False) -> list[str]:
+        values = self.get_all(name, [])
+        if split_commas:
+            return [item.strip() for value in values for item in value.split(",")]
+        return values
+
+    def multi_items(self):
+        return [(key.lower(), value) for key, value in self.items()]
+
+
+class _LiveBody:
+    """Own one private connection after the server has sent the headers."""
+
+    def __init__(self, connection, raw, active):
+        self.connection = connection
+        self.raw = raw
+        self.active = active
+
+    def close(self):
+        if self.active.closed:
+            return
+        self.active.closed = True
+        self.active.error = None
+        sock = self.connection.sock
+        if sock is not None and not self.raw.isclosed():
+            with suppress(OSError):
+                sock.shutdown(socket.SHUT_RDWR)
+        try:
+            self.raw.close()
+        finally:
+            self.connection.close()
+
+    def chunks(self):
+        try:
+            while chunk := self.raw.read1(65536):
+                yield chunk
+            if self.raw.length and not self.active.closed:
+                raise http.client.IncompleteRead(b"", self.raw.length)
+        except (OSError, http.client.HTTPException):
+            if self.active.error is not None:
+                raise self.active.error from None
+            raise
+        if self.active.error is not None:
+            raise self.active.error
+
+
 class TestResponse:
-    """A buffered response: status, headers, body and helpers."""
+    """A buffered reply, or an incremental response from TestClient.stream()."""
 
     __test__ = False  # Not a pytest test class.
 
@@ -113,24 +169,116 @@ class TestResponse:
         status_code: int,
         reason: str,
         headers: Message,
-        content: bytes,
+        content: bytes | _LiveBody,
         history: list[TestResponse],
     ) -> None:
         self.method = method
-        self.url = url
+        self.url = URL(url)
         self.status_code = status_code
         self.reason_phrase = reason
-        self.headers = headers
-        self.content = content
+        self.headers = _ResponseHeaders()
+        for key, value in headers.items():
+            self.headers[key] = value
+        self._content = content if isinstance(content, bytes) else None
+        self.is_closed = self.is_stream_consumed = self._content is not None
+        if isinstance(content, _LiveBody):
+            self._body = content
+            self._finalize = weakref.finalize(self, content.close)
         self.history = history
+        self.extensions = {}
+        self.request = None
+
+    @property
+    def content(self):
+        if self._content is None:
+            raise RuntimeError(
+                "call read() before accessing streaming response content"
+            )
+        return self._content
+
+    def close(self):
+        if not self.is_closed:
+            self.is_closed = True
+            self._finalize()
+
+    @property
+    def encoding(self) -> str:
+        return self.headers.get_content_charset() or "utf-8"
 
     @property
     def text(self) -> str:
-        charset = self.headers.get_content_charset() or "utf-8"
-        return self.content.decode(charset, errors="replace")
+        return self.content.decode(self.encoding, errors="replace")
 
-    def json(self) -> Any:
-        return _json.loads(self.content)
+    def json(self, **kwargs) -> Any:
+        return _json.loads(self.content, **kwargs)
+
+    def read(self) -> bytes:
+        if self._content is None:
+            self._content = b"".join(self.iter_bytes())
+        return self._content
+
+    def iter_bytes(self, chunk_size: int | None = None):
+        if self._content is not None:
+            yield from _chunks(self._content, chunk_size)
+            return
+        if self.is_closed or self.is_stream_consumed:
+            raise RuntimeError("the response stream is closed or already consumed")
+        self.is_stream_consumed = True
+        try:
+            yield from _rechunk(self._body.chunks(), chunk_size, b"")
+        finally:
+            self.close()
+
+    def iter_text(self, chunk_size: int | None = None):
+        decoder = codecs.getincrementaldecoder(self.encoding)(errors="replace")
+
+        def decoded():
+            for chunk in self.iter_bytes():
+                yield decoder.decode(chunk)
+            yield decoder.decode(b"", final=True)
+
+        yield from _rechunk(decoded(), chunk_size, "")
+
+    def iter_lines(self, max_line_length: int | None = 1_048_576):
+        pending = ""
+        for chunk in self.iter_text():
+            # splitlines recognises Unicode separators. Keep CR until the
+            # next chunk so a CRLF across a read boundary counts only once.
+            parts = (pending + chunk).splitlines(keepends=True)
+            pending = ""
+            for index, part in enumerate(parts):
+                line = part.splitlines()[0]
+                if max_line_length is not None and len(line) > max_line_length:
+                    self.close()
+                    raise ValueError("response line exceeds max_line_length")
+                if index == len(parts) - 1 and (
+                    len(line) == len(part) or part.endswith("\r")
+                ):
+                    pending = part
+                else:
+                    yield line
+        if pending:
+            yield pending.splitlines()[0]
+
+    @property
+    def is_informational(self) -> bool:
+        return 100 <= self.status_code < 200
+
+    @property
+    def is_client_error(self) -> bool:
+        return 400 <= self.status_code < 500
+
+    @property
+    def is_server_error(self) -> bool:
+        return 500 <= self.status_code < 600
+
+    @property
+    def is_error(self) -> bool:
+        return self.is_client_error or self.is_server_error
+
+    @property
+    def has_redirect_location(self) -> bool:
+        return self.status_code in _REDIRECTS and "location" in self.headers
 
     @property
     def cookies(self) -> dict[str, str]:
@@ -154,12 +302,43 @@ class TestResponse:
         if self.status_code >= 400:
             raise AssertionError(
                 f"{self.method} {self.url} returned {self.status_code}: "
-                f"{self.text[:200]}"
+                f"{self.text[:200] if self._content is not None else self.reason_phrase}"
             )
         return self
 
     def __repr__(self) -> str:
         return f"<TestResponse [{self.status_code}]>"
+
+
+def _rechunk(chunks, size, empty):
+    if size is None:
+        yield from filter(None, chunks)
+        return
+    if type(size) is not int or size <= 0:
+        raise ValueError("chunk_size must be a positive integer")
+    pending = []
+    length = 0
+    for chunk in chunks:
+        for offset in range(0, len(chunk), size):
+            part = chunk[offset : offset + size]
+            take = min(size - length, len(part))
+            pending.append(part[:take])
+            length += take
+            if length == size:
+                yield empty.join(pending)
+                pending = [part[take:]]
+                length = len(part) - take
+    if length:
+        yield empty.join(pending)
+
+
+def _chunks(content, size):
+    if size is None:
+        size = len(content) or 1
+    if type(size) is not int or size <= 0:
+        raise ValueError("chunk_size must be a positive integer")
+    for offset in range(0, len(content), size):
+        yield content[offset : offset + size]
 
 
 def _early_response(connection, error):
@@ -170,6 +349,15 @@ def _early_response(connection, error):
         raise error from None
     raw.will_close = True
     return raw
+
+
+def _request_on_socket(connection, method, target, body, headers):
+    try:
+        connection.request(method, target, body=body, headers=headers)
+    except _STALE as error:
+        # The server may send a 413 and close before reading the entire body.
+        return _early_response(connection, error)
+    return connection.getresponse()
 
 
 def _peer_closed(connection: http.client.HTTPConnection) -> bool:
@@ -264,7 +452,7 @@ class _Received:
         return self._headers
 
 
-class _RequestHeaders:
+class _RequestHeaders(MutableMapping[str, str]):
     """Case-insensitive header pairs supporting both Mapping and repeated keys."""
 
     def __init__(self, pairs: Iterable[tuple[str, str]] = ()) -> None:
@@ -284,6 +472,26 @@ class _RequestHeaders:
         ]
         self._pairs.extend((name.lower(), str(value)) for name, value in items)
 
+    def __len__(self):
+        return len(self._pairs)
+
+    def __getitem__(self, name):
+        items = self.get_list(name)
+        if not items:
+            raise KeyError(name)
+        return ", ".join(items)
+
+    def __delitem__(self, name):
+        if name not in self:
+            raise KeyError(name)
+        self._pairs = [(k, v) for k, v in self._pairs if k != name.lower()]
+
+    def get_list(self, name):
+        return [v for k, v in self._pairs if k == name.lower()]
+
+    def multi_items(self):
+        return self.items()
+
     def __contains__(self, name: object) -> bool:
         if not isinstance(name, str):
             return False
@@ -294,15 +502,6 @@ class _RequestHeaders:
         target = name.lower()
         self._pairs = [(k, v) for k, v in self._pairs if k != target]
         self._pairs.append((target, str(value)))
-
-    def setdefault(self, name: str, value: str) -> None:
-        if name not in self:
-            self._pairs.append((name.lower(), str(value)))
-
-    def pop(self, name: str, default: Any = None) -> Any:
-        target = name.lower()
-        self._pairs = [(k, v) for k, v in self._pairs if k != target]
-        return default
 
     def copy(self) -> _RequestHeaders:
         clone = _RequestHeaders()
@@ -324,6 +523,175 @@ def _drain(fd: int) -> None:
         os.close(fd)
 
 
+def _basic_auth(headers, auth):
+    if auth is None:
+        return
+    if (
+        not isinstance(auth, tuple)
+        or len(auth) != 2
+        or not all(isinstance(part, (str, bytes)) for part in auth)
+    ):
+        raise TypeError("TestClient auth must be a (username, password) tuple or None")
+    value = b":".join(part.encode() if isinstance(part, str) else part for part in auth)
+    headers["authorization"] = "Basic " + base64.b64encode(value).decode("ascii")
+
+
+def _request_body(request_headers, json, content, data, files):
+    if sum(value is not None for value in (content, data)) + (json is not _MISSING) > 1:
+        raise ValueError("pass at most one of json, content and data")
+    if files is not None and (content is not None or json is not _MISSING):
+        raise ValueError("files combine only with data, not json or content")
+    body: bytes | None = None
+    if json is not _MISSING:
+        body = _json.dumps(json, separators=(",", ":")).encode()
+        request_headers.setdefault("content-type", "application/json")
+    elif files is not None:
+        body, content_type = _multipart(data or {}, files)
+        request_headers["content-type"] = content_type
+    elif data is not None:
+        body = urllib.parse.urlencode(data, doseq=True).encode()
+        request_headers.setdefault("content-type", "application/x-www-form-urlencoded")
+    elif content is not None:
+        body = content.encode() if isinstance(content, str) else bytes(content)
+    return body
+
+
+_TIMEOUT_KEYS = ("connect", "read", "write", "pool")
+
+
+def _socket_timeout(extensions, default):
+    # Keep custom metadata on the request. This transport has one socket
+    # timeout and cannot honor HTTPX's network-specific hooks.
+    for key in ("trace", "sni_hostname", "target"):
+        if key in extensions:
+            raise ValueError(f"unsupported TestClient transport extension: {key}")
+    phases = extensions.setdefault("timeout", dict.fromkeys(_TIMEOUT_KEYS, default))
+    if (
+        not isinstance(phases, Mapping)
+        or not phases
+        or set(phases) - set(_TIMEOUT_KEYS)
+    ):
+        raise ValueError("timeout extension must specify HTTPX timeout phases")
+    timeout = next(iter(phases.values()))
+    if not all(value == timeout for value in phases.values()):
+        raise ValueError("TestClient supports a single timeout for all phases")
+    return timeout
+
+
+class _PreparedRequest:
+    """A mutable HTTP request. The body, URL and cookies are prepared once."""
+
+    def __init__(self, method, url, headers, body, extensions):
+        self.method = method.upper()
+        self.url = URL(url)
+        self.headers = headers
+        self.content = body if body is not None else b""
+        self.extensions = extensions
+        if body is not None or self.method in ("POST", "PUT", "PATCH"):
+            self.headers["content-length"] = str(len(self.content))
+
+    def read(self):
+        return self.content
+
+
+class _ClientContext:
+    """Metadata belongs to one private server and its current HTTP exchange."""
+
+    def __init__(self, app, root_path, client, raise_server_exceptions):
+        from .application import _documentation_url
+
+        if not isinstance(root_path, str):
+            raise TypeError("root_path must be a string")
+        root = root_path.rstrip("/")
+        self.root = _documentation_url(root) if root and not app.root_path else ""
+        if type(raise_server_exceptions) is not bool:
+            raise TypeError("raise_server_exceptions must be a boolean")
+        self.raise_errors = raise_server_exceptions
+        self.active = None
+        if client is not None and (
+            not isinstance(client, tuple)
+            or len(client) != 2
+            or not isinstance(client[0], str)
+            or not client[0]
+            or type(client[1]) is not int
+            or not 0 <= client[1] <= 65535
+        ):
+            raise ValueError("client must be a (host, port) tuple")
+        self.client = client
+
+    def bind(self, request, *, websocket=False):
+        if self.client is not None:
+            request._client = Address(*self.client)
+        if self.root:
+            request._testclient_root = self.root
+        active = self.active
+        if active is not None and not websocket:
+            if active.https:
+                request.scheme = "https"
+            if active.prefixed:
+                request.path = self.root + request.path
+            if self.raise_errors:
+                request._testclient_exchange = active
+
+    @contextmanager
+    def exchange(self, origin, target):
+        path = target.partition("?")[0]
+        prefixed = bool(
+            self.root and (path == self.root or path.startswith(self.root + "/"))
+        )
+        active = self.active = types.SimpleNamespace(
+            https=origin.startswith("https://"),
+            error=None,
+            prefixed=prefixed,
+            closed=False,
+            streaming=False,
+        )
+        try:
+            yield "/" + target[len(self.root) :].lstrip("/") if prefixed else target
+        except (OSError, http.client.HTTPException):
+            if active.error is not None:
+                raise active.error from None
+            raise
+        else:
+            if not active.streaming and active.error is not None:
+                raise active.error
+        finally:
+            self.active = None
+            if not active.streaming:
+                active.closed = True
+                active.error = None
+
+    def prepare(self, app, routes):
+        if self.raise_errors:
+            for route in routes:
+                if route["kind"] == "python":
+                    route["needs_request"] = True
+        if not self.root:
+            return
+        assets = {route["path"]: route for route in routes if route["kind"] == "static"}
+        for prefix, owner in [("", app), *app._mount_tree()]:
+            if owner.openapi_url is None:
+                continue
+            self._prepare_docs(owner, prefix, assets)
+
+    def _prepare_docs(self, owner, prefix, assets):
+        from ._docs import _pages
+        from .openapi import encode_document
+
+        root = self.root + prefix
+        schema = assets[prefix + owner.openapi_url]
+        document = _json.loads(schema["content"])
+        if prefix:
+            document["servers"] = [{"url": root}]
+        elif owner.root_path_in_servers and not any(
+            server.get("url") == root for server in document.get("servers", ())
+        ):
+            document.setdefault("servers", []).insert(0, {"url": root})
+        schema["content"] = encode_document(document)
+        for path, content in _pages(owner, root):
+            assets[prefix + path]["content"] = content
+
+
 class TestClient:
     """Send requests to an application served in this process.
 
@@ -335,7 +703,11 @@ class TestClient:
     ``follow_redirects=False``. Keyword arguments in ``server_options`` are
     passed to the server like ``App.run`` limits, for example
     ``{"max_body_size": 4096}``. ``app.dependency_overrides`` take effect when
-    the client starts.
+    the client starts. The root_path and client=(host, port) options set the
+    simulated proxy prefix and peer for this server. raise_server_exceptions
+    propagates unhandled HTTP errors to the test when enabled. The default
+    returns the server's HTTP response. auth=(username, password) supplies
+    HTTP Basic authentication to requests.
     """
 
     __test__ = False  # Not a pytest test class.
@@ -344,7 +716,13 @@ class TestClient:
         self,
         app,
         base_url: str = "http://testserver",
+        raise_server_exceptions: bool = False,
+        root_path: str = "",
+        backend: str | None = None,
+        backend_options: Mapping[str, Any] | None = None,
         *,
+        client: tuple[str, int] | None = None,
+        auth: tuple[str | bytes, str | bytes] | None = None,
         headers: Mapping[str, str] | None = None,
         cookies: Mapping[str, str] | None = None,
         follow_redirects: bool = True,
@@ -365,10 +743,27 @@ class TestClient:
         self.follow_redirects = follow_redirects
         self.timeout = timeout
         self._options = dict(server_options or {})
-        for reserved in ("host", "port", "listener_fd", "ready_fd", "max_requests"):
+        if backend not in (None, "asyncio") or backend_options:
+            raise ValueError(
+                "TestClient supports backend='asyncio' without backend_options"
+            )
+        if backend == "asyncio":
+            self._options["event_loop"] = "asyncio"
+        self.auth = auth
+        self._context = _ClientContext(app, root_path, client, raise_server_exceptions)
+        for reserved in (
+            "host",
+            "port",
+            "listener_fd",
+            "ready_fd",
+            "max_requests",
+            "_testclient_https",
+            "_testclient",
+        ):
             if reserved in self._options:
                 raise ValueError(f"server_options cannot set {reserved}")
         self._lock = threading.Lock()
+        self._streams = weakref.WeakSet()
         self._connection: http.client.HTTPConnection | None = None
         self._thread: threading.Thread | None = None
         self._stop: socket.socket | None = None
@@ -407,6 +802,7 @@ class TestClient:
                     listener_fd=listener.fileno(),
                     ready_fd=ready_write,
                     shutdown_fd=server_end.fileno(),
+                    _testclient=self._context,
                 )
             except BaseException as error:  # noqa: BLE001 -- Reported to the caller.
                 self._error = error
@@ -443,6 +839,8 @@ class TestClient:
     def close(self) -> None:
         """Stop serving and run lifespan shutdown."""
         with self._lock:
+            for response in list(self._streams):
+                response.close()
             if self._connection is not None:
                 self._connection.close()
                 self._connection = None
@@ -471,71 +869,155 @@ class TestClient:
         params: Mapping[str, Any] | Iterable[tuple[str, Any]] | None = None,
         headers: Mapping[str, str] | Iterable[tuple[str, str]] | None = None,
         cookies: Mapping[str, str] | None = None,
+        auth: Any = _MISSING,
         json: Any = _MISSING,
         content: bytes | str | None = None,
         data: Mapping[str, Any] | None = None,
         files: Mapping[str, Any] | Iterable[tuple[str, Any]] | None = None,
         follow_redirects: bool | None = None,
         timeout: float | None = None,
+        extensions: Mapping[str, Any] | None = None,
     ) -> TestResponse:
         if self._thread is None:
             raise RuntimeError(
-                "TestClient is not running; use it as a context manager "
-                "(with TestClient(app) as client: ...) or call start()"
+                "TestClient is not running; use it as a context manager or call start()"
             )
-        if (
-            sum(value is not None for value in (content, data)) + (json is not _MISSING)
-            > 1
-        ):
-            raise ValueError("pass at most one of json, content and data")
-        if files is not None and (content is not None or json is not _MISSING):
-            raise ValueError("files combine only with data, not json or content")
-        request_headers = _RequestHeaders(self.headers.items())
-        request_headers.update_from(headers)
-        body: bytes | None = None
-        if json is not _MISSING:
-            body = _json.dumps(json, separators=(",", ":")).encode()
-            request_headers.setdefault("content-type", "application/json")
-        elif files is not None:
-            body, content_type = _multipart(data or {}, files)
-            request_headers["content-type"] = content_type
-        elif data is not None:
-            body = urllib.parse.urlencode(data, doseq=True).encode()
-            request_headers.setdefault(
-                "content-type", "application/x-www-form-urlencoded"
+        request = self.build_request(
+            method,
+            url,
+            params=params,
+            headers=headers,
+            cookies=cookies,
+            json=json,
+            content=content,
+            data=data,
+            files=files,
+            timeout=timeout,
+            extensions=extensions,
+        )
+        return self.send(request, auth=auth, follow_redirects=follow_redirects)
+
+    def build_request(
+        self,
+        method: str,
+        url: str,
+        *,
+        params: Mapping[str, Any] | Iterable[tuple[str, Any]] | None = None,
+        headers: Mapping[str, str] | Iterable[tuple[str, str]] | None = None,
+        cookies: Mapping[str, str] | None = None,
+        json: Any = _MISSING,
+        content: bytes | str | None = None,
+        data: Mapping[str, Any] | None = None,
+        files: Mapping[str, Any] | Iterable[tuple[str, Any]] | None = None,
+        timeout: float | None = None,
+        extensions: Mapping[str, Any] | None = None,
+    ) -> _PreparedRequest:
+        origin, target = self._target(str(url), params)
+        merged = _RequestHeaders(self.headers.items())
+        merged.update_from(headers)
+        merged.setdefault("host", self._host)
+        cookie = self._cookie_header(origin, target, cookies)
+        if cookie is not None:
+            merged["cookie"] = cookie
+        body = _request_body(merged, json, content, data, files)
+        metadata = dict(extensions or {})
+        _socket_timeout(metadata, self.timeout if timeout is None else timeout)
+        return _PreparedRequest(method, origin + target, merged, body, metadata)
+
+    def send(
+        self, request, *, stream=False, auth=_MISSING, follow_redirects=None
+    ) -> TestResponse:
+        """Send a prepared request on the private listener, including HTTPX requests.
+
+        With stream=True the caller owns the connection until the reply is read
+        or closed. Use stream() to close automatically on early exit.
+        """
+        if self._thread is None:
+            raise RuntimeError(
+                "TestClient is not running; use it as a context manager or call start()"
             )
-        elif content is not None:
-            body = content.encode() if isinstance(content, str) else bytes(content)
-        origin, target = self._target(url, params)
+        timeout = _socket_timeout(request.extensions, self.timeout)
         follow = self.follow_redirects if follow_redirects is None else follow_redirects
         history: list[TestResponse] = []
-        method = method.upper()
         while True:
+            origin, target = self._target(str(request.url), None)
+            if not history:
+                _basic_auth(request.headers, self.auth if auth is _MISSING else auth)
+            headers = _RequestHeaders(request.headers.multi_items())
+            body = request.read() or None
             response = self._send(
-                method, origin, target, request_headers, body, cookies, timeout,
-                history,
-            )  # fmt: skip
-            if not (follow and response.is_redirect) or len(history) >= 20:
+                request.method, origin, target, headers, body, timeout, history, stream
+            )
+            response.request = request
+            if not follow or not response.is_redirect or len(history) >= 20:
                 return response
-            location = urllib.parse.urljoin(
-                origin + target, response.headers["location"]
-            )
-            parsed = urllib.parse.urlsplit(location)
-            if parsed.netloc != self._host or parsed.scheme not in ("http", "https"):
-                return response  # Never leave the application under test.
-            # A same-host redirect may change scheme, which scopes Secure cookies.
-            origin = f"{parsed.scheme}://{parsed.netloc}"
+            destination = self._redirect(response, headers)
+            if destination is None:
+                return response
+            response.read()
             history.append(response)
-            target = urllib.parse.urlunsplit(
-                ("", "", parsed.path or "/", parsed.query, "")
+            request = self._redirect_request(
+                request, headers, body, response.status_code, destination
             )
-            if response.status_code == 303 or (
-                response.status_code in (301, 302) and method == "POST"
-            ):
-                method = "GET"
-                body = None
-                for name in ("content-type", "content-length", "transfer-encoding"):
-                    request_headers.pop(name, None)
+
+    def _redirect_request(self, request, headers, body, status, destination):
+        method = request.method
+        origin, target = destination
+        headers.pop("cookie", None)
+        cookie = self._cookie_header(origin, target, None)
+        if cookie is not None:
+            headers["cookie"] = cookie
+        if status == 303 or (status in (301, 302) and method == "POST"):
+            method, body = "GET", None
+            for name in ("content-type", "content-length", "transfer-encoding"):
+                headers.pop(name, None)
+        return _PreparedRequest(
+            method, origin + target, headers, body, request.extensions.copy()
+        )
+
+    def _redirect(self, response, headers):
+        try:
+            location = urllib.parse.urljoin(response.url, response.headers["location"])
+            parsed = urllib.parse.urlsplit(location)
+        except BaseException:
+            response.close()
+            raise
+        if parsed.netloc != self._host or parsed.scheme not in ("http", "https"):
+            return None  # Never leave the application under test.
+        if parsed.scheme == "http" and response.url.scheme == "https":
+            headers.pop("authorization", None)
+        origin = f"{parsed.scheme}://{parsed.netloc}"
+        target = urllib.parse.urlunsplit(("", "", parsed.path or "/", parsed.query, ""))
+        return origin, target
+
+    @contextmanager
+    def stream(self, method: str, url: str, **kwargs):
+        """Read a response incrementally and close it on scope exit."""
+        auth = kwargs.pop("auth", _MISSING)
+        follow = kwargs.pop("follow_redirects", None)
+        request = self.build_request(method, url, **kwargs)
+        response = self.send(request, stream=True, auth=auth, follow_redirects=follow)
+        try:
+            yield response
+        finally:
+            response.close()
+
+    @contextmanager
+    def sse(
+        self, url, *, method="GET", headers=None, max_event_size=1_048_576, **kwargs
+    ):
+        """Decode incremental server-sent events with optional HTTPX2."""
+        from httpx2 import EventSource
+
+        merged = _RequestHeaders(
+            [("accept", "text/event-stream"), ("cache-control", "no-store")]
+        )
+        merged.update_from(headers)
+        with self.stream(method, url, headers=merged.items(), **kwargs) as response:
+            yield EventSource(response, max_event_size=max_event_size)
+
+    def query(self, url: str, **kwargs) -> TestResponse:
+        return self.request("QUERY", url, **kwargs)
 
     def get(self, url: str, **kwargs) -> TestResponse:
         return self.request("GET", url, **kwargs)
@@ -588,6 +1070,7 @@ class TestClient:
         origin, target = self._target(url, params)
         request_headers = _RequestHeaders(self.headers.items())
         request_headers.update_from(headers)
+        _basic_auth(request_headers, self.auth)
         cookie = self._cookie_header(origin, target, cookies)
         if cookie is not None:
             request_headers["cookie"] = cookie
@@ -642,86 +1125,89 @@ class TestClient:
             return None
         return "; ".join(f"{name}={value}" for name, value in pairs)
 
-    def _send(self, method, origin, target, headers, body, cookies, timeout, history):
-        headers = (
-            headers.copy()
-            if isinstance(headers, _RequestHeaders)
-            else _RequestHeaders(dict(headers).items())
+    def _connect(self, timeout):
+        connection = self._connection
+        if connection is not None and _peer_closed(connection):
+            connection.close()
+            connection = self._connection = None
+        effective = timeout
+        if connection is None:
+            self._connection = http.client.HTTPConnection(
+                "127.0.0.1", self._port, timeout=effective
+            )
+            return self._connection, True
+        connection.timeout = effective
+        if connection.sock is not None:
+            connection.sock.settimeout(effective)
+        return connection, False
+
+    def _transmit(self, method, target, body, headers, timeout):
+        for attempt in (0, 1):
+            connection, fresh = self._connect(timeout)
+            try:
+                raw = _request_on_socket(connection, method, target, body, headers)
+                content = raw.read()
+            except _STALE:
+                connection.close()
+                self._connection = None
+                if fresh or attempt or method.upper() not in _IDEMPOTENT:
+                    raise
+                if self._context.active.error is not None:
+                    raise  # A handler failed, so the request already reached the app.
+                continue  # A kept-alive connection the server had closed.
+            except BaseException:
+                connection.close()
+                self._connection = None
+                raise
+            if raw.will_close:
+                connection.close()
+                self._connection = None
+            return raw, content
+
+    def _open_stream(self, method, target, body, headers, timeout):
+        connection = http.client.HTTPConnection(
+            "127.0.0.1", self._port, timeout=timeout
         )
-        headers["host"] = self._host
-        cookie = self._cookie_header(origin, target, cookies)
-        if cookie is not None:
-            headers["cookie"] = cookie
+        try:
+            raw = _request_on_socket(connection, method, target, body, headers)
+            active = self._context.active
+            if raw.status >= 500 and active.error is not None:
+                raise active.error
+            active.streaming = True
+            return raw, _LiveBody(connection, raw, active)
+        except BaseException:
+            connection.close()
+            raise
+
+    def _send(self, method, origin, target, headers, body, timeout, history, stream):
+        headers.setdefault("host", self._host)
+        if "transfer-encoding" in headers:
+            raise ValueError("TestClient sends buffered request bodies only")
         if body is not None:
             headers["content-length"] = str(len(body))
-        https_override = origin.startswith("https://")
-        with self._lock:
-            if https_override:
-                # Request.app is the route owner, which may be nested several
-                # mounts below the application serving this test connection.
-                owners = [self.app, *(app for _, app in self.app._mount_tree())]
-                for owner in owners:
-                    owner._testclient_scheme = "https"
+        transmit = self._open_stream if stream else self._transmit
+        with self._lock, self._context.exchange(origin, target) as wire_target:
+            raw, content = transmit(method, wire_target, body, headers, timeout)
             try:
-                for attempt in (0, 1):
-                    connection = self._connection
-                    if connection is not None and _peer_closed(connection):
-                        connection.close()
-                        connection = self._connection = None
-                    fresh = connection is None
-                    effective = self.timeout if timeout is None else timeout
-                    if connection is None:
-                        connection = http.client.HTTPConnection(
-                            "127.0.0.1", self._port, timeout=effective
-                        )
-                        self._connection = connection
-                    else:
-                        connection.timeout = effective
-                        if connection.sock is not None:
-                            connection.sock.settimeout(effective)
-                    try:
-                        try:
-                            connection.request(
-                                method, target, body=body, headers=headers
-                            )
-                        except _STALE as error:
-                            # The server may answer before reading the whole body
-                            # (a 413, say) and close; its response is still readable.
-                            raw = _early_response(connection, error)
-                        else:
-                            raw = connection.getresponse()
-                        content = raw.read()
-                    except _STALE:
-                        connection.close()
-                        self._connection = None
-                        if fresh or attempt or method.upper() not in _IDEMPOTENT:
-                            raise
-                        continue  # A kept-alive connection the server had closed.
-                    except BaseException:
-                        connection.close()
-                        self._connection = None
-                        raise
-                    if raw.will_close:
-                        connection.close()
-                        self._connection = None
-                    break
-            finally:
-                if https_override:
-                    for owner in owners:
-                        owner._testclient_scheme = None
-        response = TestResponse(
-            method,
-            origin + target,
-            raw.status,
-            raw.reason,
-            raw.headers,
-            content,
-            list(history),
-        )
-        self.cookies.jar.extract_cookies(
-            _Received(response.headers),
-            urllib.request.Request(origin + target, method=method),
-        )
+                response = TestResponse(
+                    method,
+                    origin + target,
+                    raw.status,
+                    raw.reason,
+                    raw.headers,
+                    content,
+                    list(history),
+                )
+                if stream:
+                    self._streams.add(response)
+                self.cookies.jar.extract_cookies(
+                    _Received(response.headers),
+                    urllib.request.Request(origin + target, method=method),
+                )
+            except BaseException:
+                if stream:
+                    content.close()
+                raise
         return response
 
 
@@ -875,27 +1361,24 @@ class WebSocketTestSession:
         """The next whole message: ``str`` for text and ``bytes`` for binary."""
         if self._closed:
             raise RuntimeError("the WebSocket session is closed")
-        while True:
-            opcode, payload = self._read_message()
-            if opcode == _TEXT:
-                return payload.decode("utf-8")
-            if opcode == _BINARY:
-                return payload
-            # A close frame (or a lost connection) ends the session.
-            code, reason = 1006, ""
-            if opcode == _CLOSE:
-                code = (
-                    struct.unpack("!H", payload[:2])[0] if len(payload) >= 2 else 1005
-                )
-                reason = payload[2:].decode("utf-8", "replace")
-                if not self._close_sent:
-                    try:
-                        self._send_close(code if code not in (1005, 1006) else 1000)
-                    except OSError:
-                        pass
-            self._closed = True
-            self._socket.close()
-            raise WebSocketDisconnect(code, reason)
+        opcode, payload = self._read_message()
+        if opcode == _TEXT:
+            return payload.decode("utf-8")
+        if opcode == _BINARY:
+            return payload
+        # A close frame (or a lost connection) ends the session.
+        code, reason = 1006, ""
+        if opcode == _CLOSE:
+            code = struct.unpack("!H", payload[:2])[0] if len(payload) >= 2 else 1005
+            reason = payload[2:].decode("utf-8", "replace")
+            if not self._close_sent:
+                try:
+                    self._send_close(code if code not in (1005, 1006) else 1000)
+                except OSError:
+                    pass
+        self._closed = True
+        self._socket.close()
+        raise WebSocketDisconnect(code, reason)
 
     def receive_text(self) -> str:
         message = self.receive()

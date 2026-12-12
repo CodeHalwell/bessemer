@@ -1766,7 +1766,7 @@ mod tests {
             };
             assert_eq!(held.status(), StatusCode::NOT_MODIFIED);
             let again = compression
-                .complete(Some(Coding::Gzip), Some(&strong), held, &budget)
+                .complete(Some(Coding::Gzip(6)), Some(&strong), held, &budget)
                 .await;
             assert_eq!(again.status(), StatusCode::OK, "{from_route}");
             assert!(

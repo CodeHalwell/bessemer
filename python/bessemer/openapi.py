@@ -7,9 +7,20 @@ import html
 import inspect
 import json
 import re
-from typing import Any
+import sys
+from typing import Any, get_args
 
+from . import _docs as docs
+from . import _openapi_constants as constants
+from . import _openapi_utils as utils
+from ._client_schemas import ClientSchemas
 from .responses import Response
+from .utils import generate_unique_id
+
+__path__: list[str] = []
+sys.modules[f"{__name__}.docs"] = docs
+sys.modules[f"{__name__}.utils"] = utils
+sys.modules[f"{__name__}.constants"] = constants
 
 
 def _documented_status(route: Any) -> int:
@@ -31,31 +42,42 @@ def _documented_status(route: Any) -> int:
     return route.status_code
 
 
+_SCHEMA_MAPS = {"properties", "patternProperties", "dependentSchemas"}
+_SCHEMA_VALUES = {
+    "additionalProperties",
+    "unevaluatedProperties",
+    "propertyNames",
+    "items",
+    "additionalItems",
+    "unevaluatedItems",
+    "contains",
+    "not",
+    "if",
+    "then",
+    "else",
+    "contentSchema",
+}
+_SCHEMA_ARRAYS = {"allOf", "anyOf", "oneOf", "prefixItems"}
+
+
+def _schema_keyword(key, item, register):
+    if key in _SCHEMA_MAPS and isinstance(item, dict):
+        return {name: register(child) for name, child in item.items()}
+    if key in _SCHEMA_VALUES:
+        return register(item)
+    if key in _SCHEMA_ARRAYS and isinstance(item, list):
+        return [register(child) for child in item]
+    # Defaults and examples are application data, even when they contain "$ref".
+    return item
+
+
 def _register_schema(
     schema: dict[str, Any], components: dict[str, Any], *, suffix: str = ""
 ) -> dict[str, Any]:
-    schema_maps = {"properties", "patternProperties", "dependentSchemas"}
-    schema_values = {
-        "additionalProperties",
-        "unevaluatedProperties",
-        "propertyNames",
-        "items",
-        "additionalItems",
-        "unevaluatedItems",
-        "contains",
-        "not",
-        "if",
-        "then",
-        "else",
-        "contentSchema",
-    }
-    schema_arrays = {"allOf", "anyOf", "oneOf", "prefixItems"}
-
     def register(value):
         if not isinstance(value, dict):
             return value
-        # Nullable wrappers and container schemas can nest Pydantic $defs.
-        # All generated refs use the document-wide components namespace.
+        # Nullable wrappers and containers can nest Pydantic $defs.
         definitions = value.get("$defs", {})
         for name, definition in definitions.items():
             name += suffix
@@ -65,26 +87,134 @@ def _register_schema(
                     f"OpenAPI model name {name!r} has conflicting definitions; use distinct model names"
                 )
             components[name] = normalized
-        result = {}
-        for key, item in value.items():
-            if key == "$defs":
-                continue
-            if key in schema_maps and isinstance(item, dict):
-                result[key] = {name: register(child) for name, child in item.items()}
-            elif key in schema_values:
-                result[key] = register(item)
-            elif key in schema_arrays and isinstance(item, list):
-                result[key] = [register(child) for child in item]
-            else:
-                # Defaults/examples and property names are application data;
-                # "$defs" and "$ref" inside them have no schema semantics.
-                result[key] = item
-        return result
+        return {
+            key: _schema_keyword(key, item, register)
+            for key, item in value.items()
+            if key != "$defs"
+        }
 
     return register(copy.deepcopy(schema))
 
 
+class _Operations:
+    def __init__(self, separate: bool):
+        self.separate = separate
+        self.schemas = {}
+        self.schemes = {}
+        self.ids = set()
+        self.prepared = {}
+
+    def prepare(self, app, routes, compiled):
+        # The 1.x default keeps its historical operation IDs and inline models.
+        # An explicit app-wide ID generator opts into named client schemas.
+        if app.generate_unique_id_function is None:
+            return
+        self.schemas = ClientSchemas(self.separate)
+        for route, plan in zip(routes, compiled, strict=True):
+            self.collect(route, plan)
+        for route in app.webhooks._routes:
+            self.collect(route)
+        self.schemas.generate()
+
+    def collect(self, route, plan=None):
+        from .application import _compile, _path_format
+
+        if not route.include_in_schema or id(route) in self.prepared:
+            return
+        if plan is None:
+            plan = _compile(route, 0)
+        operation_id = _operation_id(
+            route, _path_format(route.path), generate_unique_id
+        )
+        self.prepared[id(route)] = operation_id, plan
+        self.schemas.collect(route, plan, operation_id)
+        for callback in route.callbacks:
+            self.collect(callback._route)
+
+    def add(self, paths, route, plan=None, settings=None) -> None:
+        from .application import _compile, _path_format
+
+        if not route.include_in_schema:
+            return
+        path = _path_format(route.path)
+        native = plan is not None
+        if id(route) in self.prepared:
+            operation_id, plan = self.prepared[id(route)]
+        else:
+            operation_id = _operation_id(route, path)
+            if plan is None:
+                # Webhooks and callbacks never enter the native router.
+                plan = _compile(route, 0)
+        if native and operation_id in self.ids:
+            raise ValueError(f"duplicate OpenAPI operation_id: {operation_id}")
+        if native:
+            self.ids.add(operation_id)
+        operation = self.describe(route, plan, operation_id)
+        _operation_security(operation, path, plan, settings or {}, self.schemes)
+        if route.deprecated:
+            operation["deprecated"] = True
+        if route.openapi_extra:
+            _deep_update(operation, copy.deepcopy(route.openapi_extra))
+        methods = paths.setdefault(path, {})
+        method = route.method.lower()
+        if method in methods and methods[method] != operation:
+            raise ValueError(f"conflicting OpenAPI operation: {route.method} {path}")
+        methods[method] = operation
+
+    def describe(self, route, plan, operation_id):
+        status_code = _documented_status(route)
+        operation = _operation_metadata(route, operation_id, status_code)
+        inputs = (
+            *plan.declaration["parameters"],
+            *plan.declaration.get("openapi_parameters", ()),
+        )
+        _operation_inputs(operation, route.path, inputs, self.schemas)
+        responses = operation["responses"]
+        _response_content(
+            route,
+            plan,
+            status_code,
+            responses,
+            self.schemas,
+            self.separate,
+            operation_id,
+        )
+        _additional_responses(
+            route, responses, self.schemas, bool(inputs), self.separate, operation_id
+        )
+        callbacks = {}
+        for callback in route.callbacks:
+            if callback.include_in_schema:
+                self.add(callbacks.setdefault(callback.name, {}), callback._route)
+        if callbacks:
+            operation["callbacks"] = callbacks
+        return operation
+
+
 def build_document(app, routes, compiled, settings: dict[str, Any]) -> dict[str, Any]:
+    document = _document_metadata(app)
+    operations = _Operations(app.separate_input_output_schemas)
+    operations.prepare(app, routes, compiled)
+    if isinstance(operations.schemas, ClientSchemas) and not app.description:
+        document["info"].pop("description", None)
+    for route, plan in zip(routes, compiled, strict=True):
+        operations.add(document["paths"], route, plan, settings)
+    webhooks = {}
+    for route in app.webhooks._routes:
+        operations.add(webhooks, route)
+    if webhooks:
+        document["webhooks"] = webhooks
+    components = _document_components(settings, operations.schemas, operations.schemes)
+    if components:
+        document["components"] = components
+    if getattr(app, "openapi_tags", None):
+        document["tags"] = copy.deepcopy(app.openapi_tags)
+    if getattr(app, "openapi_external_docs", None):
+        document["externalDocs"] = copy.deepcopy(app.openapi_external_docs)
+    return document
+
+
+def _document_metadata(app) -> dict[str, Any]:
     info: dict[str, Any] = {"title": app.title}
     if getattr(app, "summary", None) is not None:
         info["summary"] = app.summary
@@ -111,258 +241,17 @@ def build_document(app, routes, compiled, settings: dict[str, Any]) -> dict[str,
     if servers:
         document["servers"] = servers
     document["paths"] = {}
-    schemas: dict[str, Any] = {}
-    schemes: dict[str, Any] = {}
-    operation_ids = set()
-    from .application import _path_format
+    return document
 
-    for route, plan in zip(routes, compiled, strict=True):
-        if not route.include_in_schema:
-            continue
-        handler_name = getattr(route.handler, "__name__", route.kind)
-        # FastAPI documents ``{name:converter}`` placeholders as ``{name}``.
-        path = _path_format(route.path)
-        unique_id = getattr(route, "generate_unique_id_function", None)
-        if route.operation_id is None and unique_id is not None:
-            from .routing import APIRoute
 
-            operation_id = unique_id(APIRoute._of(route))
-            if not isinstance(operation_id, str) or not operation_id:
-                raise ValueError(
-                    "generate_unique_id_function must return a nonempty string"
-                )
-        else:
-            operation_id = route.operation_id or re.sub(
-                r"[^a-zA-Z0-9_]",
-                "_",
-                f"{handler_name}_{route.method.lower()}_{path}",
-            ).strip("_")
-        if operation_id in operation_ids:
-            raise ValueError(f"duplicate OpenAPI operation_id: {operation_id}")
-        operation_ids.add(operation_id)
-        status_code = _documented_status(route)
-        operation: dict[str, Any] = {
-            "operationId": operation_id,
-            "responses": {
-                str(status_code): {
-                    "description": getattr(
-                        route, "response_description", "Successful Response"
-                    )
-                }
-            },
-        }
-        if route.tags:
-            operation["tags"] = list(route.tags)
-        if route.summary is not None:
-            operation["summary"] = route.summary
-        description = route.description or (
-            inspect.getdoc(route.handler) if route.handler is not None else None
-        )
-        if description:
-            operation["description"] = description
-        parameters = []
-        seen_parameters = {}
-        form: dict[str, Any] = {"type": "object", "properties": {}}
-        form_required: list[str] = []
-        multipart = False
-        declared_parameters = (
-            *plan.declaration["parameters"],
-            *plan.declaration.get("openapi_parameters", ()),
-        )
-        for parameter in declared_parameters:
-            metadata = parameter.get("openapi", {})
-            if not metadata.get("include_in_schema", True):
-                continue
-            schema = _register_schema(parameter.get("schema", {}), schemas)
-            _schema_metadata(schema, metadata)
-            if parameter["source"] in ("form", "file"):
-                alias = parameter.get("alias", parameter["name"])
-                field = dict(schema)
-                if (
-                    not parameter["required"]
-                    and parameter["source"] == "form"
-                    and not metadata.get("default_factory")
-                ):
-                    field["default"] = metadata.get(
-                        "openapi_default", parameter["default"]
-                    )
-                if parameter.get("description"):
-                    field["description"] = parameter["description"]
-                form["properties"][alias] = field
-                # Bindings in a dependency and its handler may share an alias.
-                if parameter["required"] and alias not in form_required:
-                    form_required.append(alias)
-                multipart |= (
-                    parameter["source"] == "file"
-                    or metadata.get("media_type") == "multipart/form-data"
-                )
-                continue
-            if parameter["source"] == "body":
-                content: dict[str, Any] = {"schema": schema}
-                required = parameter["required"]
-                embedded = parameter.get("embedded")
-                if embedded is not None:
-                    # FastAPI names the object of embedded parameters after
-                    # the operation.
-                    name = f"Body_{operation_id}"
-                    schema["title"] = name
-                    if name in schemas and schemas[name] != schema:
-                        raise ValueError(
-                            f"OpenAPI model name {name!r} has conflicting definitions"
-                        )
-                    schemas[name] = schema
-                    content = {"schema": {"$ref": f"#/components/schemas/{name}"}}
-                    required = embedded["required"]
-                if "openapi_examples" in metadata:
-                    content["examples"] = copy.deepcopy(metadata["openapi_examples"])
-                operation["requestBody"] = {
-                    "required": required,
-                    "content": {
-                        metadata.get("media_type", "application/json"): content
-                    },
-                }
-                if parameter.get("description"):
-                    operation["requestBody"]["description"] = parameter["description"]
-                continue
-            public = {
-                "name": parameter.get("alias", parameter["name"]),
-                "in": parameter["source"],
-                "required": parameter["required"],
-                "schema": schema,
-            }
-            if not parameter["required"] and not metadata.get("default_factory"):
-                public["schema"].setdefault(
-                    "default", metadata.get("openapi_default", parameter["default"])
-                )
-            for name in ("description", "deprecated"):
-                if name in parameter:
-                    public[name] = parameter[name]
-            if "openapi_examples" in metadata:
-                public["examples"] = copy.deepcopy(metadata["openapi_examples"])
-            identity = (public["in"], public["name"])
-            if identity in seen_parameters:
-                if seen_parameters[identity] != public:
-                    raise ValueError(
-                        f"{route.path}: conflicting declarations for {identity[0]} parameter {identity[1]!r}"
-                    )
-                continue
-            seen_parameters[identity] = public
-            parameters.append(public)
-        if form["properties"]:
-            if form_required:
-                form["required"] = form_required
-            media = (
-                "multipart/form-data"
-                if multipart
-                else "application/x-www-form-urlencoded"
-            )
-            operation["requestBody"] = {
-                "required": bool(form_required),
-                "content": {media: {"schema": form}},
-            }
-        if parameters:
-            operation["parameters"] = parameters
-        if status_code not in (204, 205, 304) and route.method != "HEAD":
-            response_schema = (
-                plan.response_adapter.json_schema(
-                    ref_template="#/components/schemas/{model}-Output",
-                    mode="serialization",
-                )
-                if plan.response_adapter is not None
-                else {}
-            )
-            media_type = "application/json"
-            model = plan.response_model
-            response_class = getattr(route, "response_class", None)
-            if isinstance(model, type) and issubclass(model, Response):
-                response_class = model
-            if response_class is not None:
-                media_type = response_class.media_type
-                if media_type is not None and media_type.startswith("text/"):
-                    response_schema = {"type": "string"}
-            if media_type is not None:
-                operation["responses"][str(status_code)]["content"] = {
-                    media_type: {
-                        "schema": _register_schema(
-                            response_schema, schemas, suffix="-Output"
-                        )
-                    }
-                }
-        if declared_parameters:
-            operation["responses"].setdefault(
-                "422",
-                {
-                    "description": "Validation Error",
-                    "content": {
-                        "application/json": {
-                            "schema": {
-                                "type": "object",
-                                "properties": {
-                                    "detail": {
-                                        "type": "array",
-                                        "items": {"type": "object"},
-                                    }
-                                },
-                                "required": ["detail"],
-                            }
-                        }
-                    },
-                },
-            )
-        security: dict[str, list] = {}
-        api_key = settings.get("api_key")
-        if api_key is not None and path not in api_key.get("exclude_paths", ()):
-            security["APIKey"] = []
-        jwt = settings.get("jwt")
-        if jwt is not None and path not in jwt.get("exclude_paths", ()):
-            security["BearerJWT"] = []
-        for scheme, scopes in plan.security:
-            name = scheme.scheme_name
-            if (name == "APIKey" and api_key is not None) or (
-                name == "BearerJWT" and jwt is not None
-            ):
-                raise ValueError(
-                    f"security scheme name {name!r} is reserved for App settings"
-                )
-            if name in schemes and schemes[name] != scheme.model:
-                raise ValueError(
-                    f"security scheme name {name!r} has conflicting definitions;"
-                    " pass distinct scheme_name values"
-                )
-            schemes[name] = copy.deepcopy(scheme.model)
-            # Only OAuth2 and OpenID Connect requirements carry scopes.
-            oauth = scheme.model.get("type") in {"oauth2", "openIdConnect"}
-            required = security.get(name, []) + list(scopes) if oauth else []
-            security[name] = list(dict.fromkeys(required))
-        if api_key is not None or jwt is not None or plan.security:
-            # Every configured scheme and dependency is required together.
-            operation["security"] = [security] if security else []
-        if getattr(route, "deprecated", False):
-            operation["deprecated"] = True
-        for status, response in (getattr(route, "responses", None) or {}).items():
-            key = str(status)
-            existing = operation["responses"].get(key, {})
-            # Deep-merge, as FastAPI does, so adding examples or another media
-            # type keeps the generated schema.
-            merged = copy.deepcopy(existing)
-            _deep_update(merged, copy.deepcopy(response))
-            merged.pop("model", None)
-            model = response.get("model")
-            if model is not None:
-                merged.setdefault("content", {}).setdefault("application/json", {})[
-                    "schema"
-                ] = _model_schema(model, schemas)
-            merged.setdefault(
-                "description",
-                _status_phrase(key),
-            )
-            operation["responses"][key] = merged
-        if getattr(route, "openapi_extra", None):
-            _deep_update(operation, copy.deepcopy(route.openapi_extra))
-        document["paths"].setdefault(path, {})[route.method.lower()] = operation
+def _document_components(settings, schemas, schemes) -> dict[str, Any]:
     components: dict[str, Any] = {}
     if schemas:
-        components["schemas"] = schemas
+        components["schemas"] = (
+            dict(sorted(schemas.items()))
+            if isinstance(schemas, ClientSchemas)
+            else schemas
+        )
     if settings.get("api_key") is not None:
         schemes["APIKey"] = {
             "type": "apiKey",
@@ -377,13 +266,275 @@ def build_document(app, routes, compiled, settings: dict[str, Any]) -> dict[str,
         }
     if schemes:
         components["securitySchemes"] = schemes
-    if components:
-        document["components"] = components
-    if getattr(app, "openapi_tags", None):
-        document["tags"] = copy.deepcopy(app.openapi_tags)
-    if getattr(app, "openapi_external_docs", None):
-        document["externalDocs"] = copy.deepcopy(app.openapi_external_docs)
-    return document
+    return components
+
+
+def _operation_id(route, path: str, default_generator=None) -> str:
+    handler_name = getattr(route.handler, "__name__", route.kind)
+    unique_id = getattr(route, "generate_unique_id_function", None) or default_generator
+    if route.operation_id is None and unique_id is not None:
+        from .routing import APIRoute
+
+        operation_id = unique_id(APIRoute._of(route))
+        if not isinstance(operation_id, str) or not operation_id:
+            raise ValueError(
+                "generate_unique_id_function must return a nonempty string"
+            )
+    else:
+        operation_id = route.operation_id or re.sub(
+            r"[^a-zA-Z0-9_]",
+            "_",
+            f"{handler_name}_{route.method.lower()}_{path}",
+        ).strip("_")
+    return operation_id
+
+
+def _operation_metadata(route, operation_id: str, status_code: int) -> dict[str, Any]:
+    operation: dict[str, Any] = {
+        "operationId": operation_id,
+        "responses": {
+            str(status_code): {
+                "description": getattr(
+                    route, "response_description", "Successful Response"
+                )
+            }
+        },
+    }
+    if route.tags:
+        operation["tags"] = list(route.tags)
+    name = route.name or (
+        type(route.handler).__name__ if route.handler is not None else route.kind
+    )
+    operation["summary"] = route.summary or name.replace("_", " ").title()
+    description = route.description or (
+        inspect.getdoc(route.handler) if route.handler is not None else None
+    )
+    description = (description or "").partition("\f")[0].strip()
+    if description:
+        operation["description"] = description
+    return operation
+
+
+def _operation_inputs(operation, path, inputs, schemas) -> None:
+    parameters = {}
+    fields = []
+    for parameter in inputs:
+        metadata = parameter.get("openapi", {})
+        if not metadata.get("include_in_schema", True):
+            continue
+        schema = (
+            schemas.input(parameter)
+            if isinstance(schemas, ClientSchemas)
+            else _register_schema(parameter.get("schema", {}), schemas)
+        )
+        _schema_metadata(schema, metadata)
+        if parameter["source"] in ("form", "file"):
+            fields.append((parameter, schema, metadata))
+        elif parameter["source"] == "body":
+            operation["requestBody"] = _request_body(
+                operation["operationId"], parameter, schema, metadata, schemas
+            )
+        else:
+            _add_parameter(parameters, path, parameter, schema, metadata)
+    if fields:
+        operation["requestBody"] = _form_body(fields)
+    if parameters:
+        operation["parameters"] = list(parameters.values())
+    if isinstance(schemas, ClientSchemas):
+        schemas.finish_inputs(operation, fields, inputs)
+
+
+def _add_parameter(parameters, path, parameter, schema, metadata) -> None:
+    public = {
+        "name": parameter.get("alias", parameter["name"]),
+        "in": parameter["source"],
+        "required": parameter["required"],
+        "schema": schema,
+    }
+    if not parameter["required"] and not metadata.get("default_factory"):
+        public["schema"].setdefault(
+            "default", metadata.get("openapi_default", parameter["default"])
+        )
+    for name in ("description", "deprecated"):
+        if name in parameter:
+            public[name] = parameter[name]
+    if "openapi_examples" in metadata:
+        public["examples"] = copy.deepcopy(metadata["openapi_examples"])
+    identity = (public["in"], public["name"])
+    if identity in parameters and parameters[identity] != public:
+        raise ValueError(
+            f"{path}: conflicting declarations for {identity[0]} parameter {identity[1]!r}"
+        )
+    parameters.setdefault(identity, public)
+
+
+def _request_body(operation_id, parameter, schema, metadata, schemas):
+    content: dict[str, Any] = {"schema": schema}
+    required = parameter["required"]
+    embedded = parameter.get("embedded")
+    if embedded is not None and isinstance(schemas, ClientSchemas):
+        required = embedded["required"]
+    elif embedded is not None:
+        name = f"Body_{operation_id}"
+        schema["title"] = name
+        if name in schemas and schemas[name] != schema:
+            raise ValueError(f"OpenAPI model name {name!r} has conflicting definitions")
+        schemas[name] = schema
+        content = {"schema": {"$ref": f"#/components/schemas/{name}"}}
+        required = embedded["required"]
+    if "openapi_examples" in metadata:
+        content["examples"] = copy.deepcopy(metadata["openapi_examples"])
+    body = {
+        "required": required,
+        "content": {metadata.get("media_type", "application/json"): content},
+    }
+    if not isinstance(schemas, ClientSchemas) and parameter.get("description"):
+        body["description"] = parameter["description"]
+    return body
+
+
+def _form_body(fields):
+    form: dict[str, Any] = {"type": "object", "properties": {}}
+    form_required: list[str] = []
+    multipart = False
+    for parameter, schema, metadata in fields:
+        alias = parameter.get("alias", parameter["name"])
+        field = dict(schema)
+        if (
+            not parameter["required"]
+            and parameter["source"] == "form"
+            and not metadata.get("default_factory")
+        ):
+            field["default"] = metadata.get("openapi_default", parameter["default"])
+        if parameter.get("description"):
+            field["description"] = parameter["description"]
+        form["properties"][alias] = field
+        # Bindings in a dependency and its handler may share an alias.
+        if parameter["required"] and alias not in form_required:
+            form_required.append(alias)
+        multipart |= (
+            parameter["source"] == "file"
+            or metadata.get("media_type") == "multipart/form-data"
+        )
+    if form_required:
+        form["required"] = form_required
+    media = "multipart/form-data" if multipart else "application/x-www-form-urlencoded"
+    return {
+        "required": bool(form_required),
+        "content": {media: {"schema": form}},
+    }
+
+
+def _has_computed_fields(annotation, seen: set[int]) -> bool:
+    if id(annotation) in seen:
+        return False
+    seen.add(id(annotation))
+    if isinstance(annotation, type) and hasattr(annotation, "model_fields"):
+        if getattr(annotation, "model_computed_fields", None):
+            return True
+        return any(
+            _has_computed_fields(field.annotation, seen)
+            for field in annotation.model_fields.values()
+        )
+    return any(_has_computed_fields(arg, seen) for arg in get_args(annotation))
+
+
+def _response_schema(model, adapter, schemas, separate: bool, name):
+    if adapter is None:
+        return {}
+    if isinstance(schemas, ClientSchemas):
+        return schemas.output(model, adapter, name)
+    output = separate or _has_computed_fields(model, set())
+    suffix = "-Output" if output else ""
+    schema = adapter.json_schema(
+        ref_template="#/components/schemas/{model}" + suffix,
+        mode="serialization" if output else "validation",
+    )
+    return _register_schema(schema, schemas, suffix=suffix)
+
+
+def _stream_content(stream, schemas, separate, operation_id):
+    item = _response_schema(
+        stream.item, stream.adapter, schemas, separate, f"StreamItem_{operation_id}"
+    )
+    if stream.media == "text/event-stream":
+        event = {
+            "type": "object",
+            "properties": {
+                "data": {"type": "string"},
+                "event": {"type": "string"},
+                "id": {"type": "string"},
+                "retry": {"type": "integer", "minimum": 0},
+            },
+        }
+        if stream.adapter is not None:
+            event["required"] = ["data"]
+            event["properties"]["data"].update(
+                contentMediaType="application/json", contentSchema=item
+            )
+        item = event
+    return {stream.media: {"itemSchema": item}}
+
+
+def _response_content(
+    route, plan, status_code, responses, schemas, separate, operation_id
+) -> None:
+    if status_code in (204, 205, 304) or route.method == "HEAD":
+        return
+    if plan.stream is not None and plan.stream.media is not None:
+        responses[str(status_code)]["content"] = _stream_content(
+            plan.stream, schemas, separate, operation_id
+        )
+        return
+    model = plan.response_model
+    response_class = route.response_class
+    if isinstance(model, type) and issubclass(model, Response):
+        response_class = model
+    media = getattr(response_class, "media_type", "application/json")
+    if media is None:
+        return
+    schema = (
+        {"type": "string"}
+        if media.startswith("text/")
+        else _response_schema(
+            model, plan.response_adapter, schemas, separate, f"Response_{operation_id}"
+        )
+    )
+    responses[str(status_code)]["content"] = {media: {"schema": schema}}
+
+
+def _register_security_scheme(scheme, schemes, settings) -> str:
+    name = scheme.scheme_name
+    if (name == "APIKey" and settings.get("api_key") is not None) or (
+        name == "BearerJWT" and settings.get("jwt") is not None
+    ):
+        raise ValueError(f"security scheme name {name!r} is reserved for App settings")
+    if name in schemes and schemes[name] != scheme.model:
+        raise ValueError(
+            f"security scheme name {name!r} has conflicting definitions;"
+            " pass distinct scheme_name values"
+        )
+    schemes[name] = copy.deepcopy(scheme.model)
+    return name
+
+
+def _operation_security(operation, path, plan, settings, schemes) -> None:
+    security: dict[str, list] = {}
+    api_key = settings.get("api_key")
+    if api_key is not None and path not in api_key.get("exclude_paths", ()):
+        security["APIKey"] = []
+    jwt = settings.get("jwt")
+    if jwt is not None and path not in jwt.get("exclude_paths", ()):
+        security["BearerJWT"] = []
+    for scheme, scopes in plan.security:
+        name = _register_security_scheme(scheme, schemes, settings)
+        # Only OAuth2 and OpenID Connect requirements carry scopes.
+        oauth = scheme.model.get("type") in {"oauth2", "openIdConnect"}
+        required = security.get(name, []) + list(scopes) if oauth else []
+        security[name] = list(dict.fromkeys(required))
+    if api_key is not None or jwt is not None or plan.security:
+        # Every configured scheme and dependency is required together.
+        operation["security"] = [security] if security else []
 
 
 def _schema_metadata(schema: dict[str, Any], metadata: dict[str, Any]) -> None:
@@ -396,7 +547,9 @@ def _schema_metadata(schema: dict[str, Any], metadata: dict[str, Any]) -> None:
         schema.update(copy.deepcopy(metadata["json_schema_extra"]))
 
 
-def _model_schema(model: Any, schemas: dict[str, Any]) -> dict[str, Any]:
+def _model_schema(
+    model: Any, schemas: dict[str, Any], separate: bool, name: str
+) -> dict[str, Any]:
     """The schema of a ``responses={...: {"model": Model}}`` entry."""
     from .schema import response_adapter
 
@@ -405,10 +558,58 @@ def _model_schema(model: Any, schemas: dict[str, Any]) -> dict[str, Any]:
         raise ValueError(
             "responses models need the optional Pydantic dependency or a JSON type"
         )
-    schema = adapter.json_schema(
-        ref_template="#/components/schemas/{model}-Output", mode="serialization"
-    )
-    return _register_schema(schema, schemas, suffix="-Output")
+    return _response_schema(model, adapter, schemas, separate, name)
+
+
+def _additional_responses(
+    route, responses, schemas, has_inputs: bool, separate: bool, operation_id: str
+) -> None:
+    for status, response in (route.responses or {}).items():
+        key = str(status).upper()
+        if key == "DEFAULT":
+            key = "default"
+        merged = responses.setdefault(key, {})
+        extra = dict(response)
+        model = extra.pop("model", None)
+        extra = copy.deepcopy(extra)
+        if model is not None:
+            media = (
+                getattr(route.response_class, "media_type", None) or "application/json"
+            )
+            # An explicit model replaces the generated success schema, including its fields.
+            merged.get("content", {}).get(media, {}).pop("schema", None)
+            content = extra.setdefault("content", {}).setdefault(media, {})
+            _deep_update(
+                content.setdefault("schema", {}),
+                _model_schema(
+                    model, schemas, separate, f"Response_{key}_{operation_id}"
+                ),
+            )
+        _deep_update(merged, extra)
+        merged.setdefault("description", _status_phrase(key))
+
+    if has_inputs and responses.keys().isdisjoint({"422", "4XX", "default"}):
+        schema = {
+            "type": "object",
+            "properties": {"detail": {"type": "array", "items": {"type": "object"}}},
+            "required": ["detail"],
+        }
+        if isinstance(schemas, ClientSchemas):
+            schema = schemas.validation_error()
+        responses["422"] = {
+            "description": "Validation Error",
+            "content": {"application/json": {"schema": schema}},
+        }
+
+
+_STATUS_RANGES = {
+    "1XX": "Information",
+    "2XX": "Success",
+    "3XX": "Redirection",
+    "4XX": "Client Error",
+    "5XX": "Server Error",
+    "default": "Default Response",
+}
 
 
 def _status_phrase(status: str) -> str:
@@ -417,7 +618,7 @@ def _status_phrase(status: str) -> str:
     try:
         return HTTPStatus(int(status)).phrase
     except ValueError:
-        return "Additional Response"
+        return _STATUS_RANGES.get(status, "Additional Response")
 
 
 def _deep_update(target: dict[str, Any], extra: dict[str, Any]) -> None:
@@ -425,6 +626,8 @@ def _deep_update(target: dict[str, Any], extra: dict[str, Any]) -> None:
     for key, value in extra.items():
         if isinstance(value, dict) and isinstance(target.get(key), dict):
             _deep_update(target[key], value)
+        elif isinstance(value, list) and isinstance(target.get(key), list):
+            target[key] = target[key] + value
         else:
             target[key] = value
 

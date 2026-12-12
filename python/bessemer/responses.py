@@ -239,7 +239,11 @@ class HTTPException(Exception):
         # Process workers pickle raised exceptions. Our args hold the display
         # message, not the constructor arguments. Preserve them alongside the
         # full state without calling a subclass's potentially different init.
-        return Exception.__new__, (type(self), *self.args), vars(self)
+        state = object.__getstate__(self)
+        if isinstance(state, tuple):
+            attributes, slots = state
+            state = (attributes or {}) | slots
+        return Exception.__new__, (type(self), *self.args), state
 
 
 class Response:
@@ -250,11 +254,12 @@ class Response:
     """
 
     media_type: str | None = None
+    charset = "utf-8"
     background: Any = None
 
     def __init__(
         self,
-        content: bytes | bytearray | memoryview | str = b"",
+        content: bytes | bytearray | memoryview | str | None = b"",
         status_code: int = 200,
         headers: Mapping[str, str] | Iterable[tuple[str, str]] | None = None,
         media_type: str | None = None,
@@ -263,24 +268,53 @@ class Response:
         if background is not None:
             self.background = _background(background)
         self.status_code = validate_status(status_code)
-        self.headers = Headers(headers)
-        if isinstance(content, str):
-            self.body = content.encode("utf-8")
-        elif isinstance(content, (bytes, bytearray, memoryview)):
-            self.body = bytes(content)
-        else:
-            raise TypeError(
-                "Response content must be bytes or str; use JSONResponse for JSON"
-            )
         self.media_type = self.media_type if media_type is None else media_type
+        # Legacy JSON subclasses initialise the lazy body with an empty placeholder.
+        body = (
+            b""
+            if isinstance(self, JSONResponse) and content == b""
+            else self.render(content)
+        )
+        if not isinstance(body, (bytes, bytearray, memoryview)):
+            raise TypeError("Response.render() must return bytes")
+        self.body = bytes(body)
+        self.init_headers(headers)
+
+    def render(self, content: Any) -> bytes:
+        if content is None:
+            return b""
+        if isinstance(content, str):
+            return content.encode(self.charset)
+        if isinstance(content, (bytes, bytearray, memoryview)):
+            return bytes(content)
+        raise TypeError(
+            "Response content must be bytes, str or None; use JSONResponse for JSON"
+        )
+
+    def init_headers(self, headers=None):
+        self.headers = Headers(headers)
         if self.media_type is not None and "content-type" not in self.headers:
             content_type = self.media_type
             if (
                 content_type.startswith("text/")
                 and "charset=" not in content_type.lower()
             ):
-                content_type += "; charset=utf-8"
+                content_type += f"; charset={self.charset}"
             self.headers["Content-Type"] = content_type
+
+    @property
+    def raw_headers(self):
+        return [
+            (name.lower().encode("latin-1"), value.encode("latin-1"))
+            for name, value in self.headers.raw
+        ]
+
+    async def __call__(self, scope, receive, send):
+        from starlette.responses import Response as ASGIResponse
+
+        response = ASGIResponse(self.body, self.status_code, background=self.background)
+        response.raw_headers.extend(self.raw_headers)
+        await response(scope, receive, send)
 
     def set_cookie(
         self,
@@ -455,17 +489,9 @@ class JSONResponse(Response):
         if background is not None:
             self.background = _background(background)
         self.status_code = validate_status(status_code)
-        self.headers = Headers(headers)
         self.content = content
         self.media_type = self.media_type if media_type is None else media_type
-        if self.media_type is not None and "content-type" not in self.headers:
-            content_type = self.media_type
-            if (
-                content_type.startswith("text/")
-                and "charset=" not in content_type.lower()
-            ):
-                content_type += "; charset=utf-8"
-            self.headers["Content-Type"] = content_type
+        self.init_headers(headers)
 
     def render(self, content: Any) -> bytes:
         """Encode ``content`` as the body, as Starlette's ``JSONResponse.render``.
@@ -590,6 +616,15 @@ class StreamingResponse(Response):
             )
         super().__init__(b"", status_code, headers, media_type, background)
         self.body_iterator = content
+
+    async def __call__(self, scope, receive, send):
+        from starlette.responses import StreamingResponse as ASGIStream
+
+        response = ASGIStream(
+            self.body_iterator, self.status_code, background=self.background
+        )
+        response.raw_headers = self.raw_headers
+        await response(scope, receive, send)
 
     def to_native(self, *, max_bytes: int | None = None):
         raise TypeError("streaming responses are returned from route handlers only")
@@ -729,6 +764,19 @@ class FileResponse(Response):
         self.headers = _FileHeaders(self.headers)
         for name, value in _file_validators(stat_result):
             self.headers.set_default(name, value)
+
+    async def __call__(self, scope, receive, send):
+        from starlette.responses import FileResponse as ASGIFile
+
+        response = ASGIFile(
+            self.path,
+            self.status_code,
+            media_type=self.media_type,
+            background=self.background,
+        )
+        response.raw_headers = self.raw_headers
+        response.headers.setdefault("accept-ranges", "bytes")
+        await response(scope, receive, send)
 
     def to_native(self, *, max_bytes: int | None = None):
         handle = (
@@ -902,14 +950,20 @@ class EventSourceResponse(StreamingResponse):
     media_type = "text/event-stream"
 
     def __init__(
-        self, content, status_code: int = 200, headers=None, background: Any = None
+        self,
+        content,
+        status_code: int = 200,
+        headers=None,
+        background: Any = None,
+        *,
+        media_type: str | None = None,
     ) -> None:
         events = (
             _AsyncEvents(content)
             if hasattr(content, "__aiter__")
             else _SyncEvents(content)
         )
-        super().__init__(events, status_code, headers, background=background)
+        super().__init__(events, status_code, headers, media_type, background)
         self.headers.setdefault("Cache-Control", "no-cache")
         self.headers.setdefault("X-Accel-Buffering", "no")
 

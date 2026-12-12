@@ -7,6 +7,8 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any, ClassVar
 
+from .dependencies import DependencyLimit
+
 
 class _Unset:
     def __repr__(self) -> str:
@@ -33,6 +35,13 @@ class Parameter:
     max_length: int | None = None
     pattern: str | None = None
     strict: bool | None = field(default=None, kw_only=True)
+    alias_priority: int | None = field(default=None, kw_only=True)
+    max_digits: int | None = field(default=None, kw_only=True)
+    decimal_places: int | None = field(default=None, kw_only=True)
+    allow_inf_nan: bool | None = field(default=None, kw_only=True)
+    fail_fast: bool | None = field(default=None, kw_only=True)
+    validate_default: bool | None = field(default=None, kw_only=True)
+    union_mode: str | None = field(default=None, kw_only=True)
     discriminator: str | None = field(default=None, kw_only=True)
     deprecated: bool = False
     # OpenAPI-only metadata, as in FastAPI. None of it affects validation.
@@ -48,6 +57,28 @@ class Parameter:
     source: ClassVar[str]
 
     def __post_init__(self) -> None:
+        self._check_options()
+        self._check_defaults()
+        self._check_schema()
+        self._check_pattern()
+
+    def _check_options(self) -> None:
+        for name in ("strict", "allow_inf_nan", "fail_fast", "validate_default"):
+            value = getattr(self, name)
+            if value is not None and type(value) is not bool:
+                raise TypeError(f"parameter {name} must be a boolean")
+        for name in ("max_digits", "decimal_places", "alias_priority"):
+            value = getattr(self, name)
+            if value is not None and type(value) is not int:
+                raise TypeError(f"parameter {name} must be an integer")
+        if self.max_digits is not None and self.max_digits < 1:
+            raise ValueError("max_digits must be positive")
+        if self.decimal_places is not None and self.decimal_places < 0:
+            raise ValueError("decimal_places must be nonnegative")
+        if self.union_mode not in (None, "smart", "left_to_right"):
+            raise ValueError("union_mode must be 'smart' or 'left_to_right'")
+
+    def _check_defaults(self) -> None:
         if self.default_factory is not None:
             if not callable(self.default_factory):
                 raise TypeError("parameter default_factory must be callable")
@@ -57,10 +88,27 @@ class Parameter:
             alias_value = getattr(self, alias_option)
             if alias_value is not None and not isinstance(alias_value, str):
                 raise TypeError(f"parameter {alias_option} must be a string")
-        if self.strict is not None and type(self.strict) is not bool:
-            raise TypeError("parameter strict must be a boolean")
         if self.discriminator is not None and not isinstance(self.discriminator, str):
             raise TypeError("parameter discriminator must be a string")
+
+    def _check_schema(self) -> None:
+        if self.example is not UNSET:
+            if self.examples is not None:
+                raise ValueError("declare examples= or example=, not both")
+            object.__setattr__(self, "examples", [self.example])
+            object.__setattr__(self, "example", UNSET)
+        if self.title is not None and not isinstance(self.title, str):
+            raise TypeError("parameter title must be a string")
+        if self.examples is not None and not isinstance(self.examples, list):
+            raise TypeError("parameter examples must be a list")
+        for option in ("openapi_examples", "json_schema_extra"):
+            value = getattr(self, option)
+            if value is not None and not isinstance(value, dict):
+                raise TypeError(f"parameter {option} must be a dict")
+        if type(self.include_in_schema) is not bool:
+            raise TypeError("parameter include_in_schema must be a boolean")
+
+    def _check_pattern(self) -> None:
         pattern = self.pattern
         if self.regex is not None:
             if pattern is not None:
@@ -77,21 +125,6 @@ class Parameter:
             pattern = pattern.pattern
         object.__setattr__(self, "pattern", pattern)
         object.__setattr__(self, "regex", None)
-        if self.example is not UNSET:
-            if self.examples is not None:
-                raise ValueError("declare examples= or example=, not both")
-            object.__setattr__(self, "examples", [self.example])
-            object.__setattr__(self, "example", UNSET)
-        if self.title is not None and not isinstance(self.title, str):
-            raise TypeError("parameter title must be a string")
-        if self.examples is not None and not isinstance(self.examples, list):
-            raise TypeError("parameter examples must be a list")
-        for option in ("openapi_examples", "json_schema_extra"):
-            value = getattr(self, option)
-            if value is not None and not isinstance(value, dict):
-                raise TypeError(f"parameter {option} must be a dict")
-        if type(self.include_in_schema) is not bool:
-            raise TypeError("parameter include_in_schema must be a boolean")
 
 
 @dataclass(frozen=True)
@@ -172,24 +205,34 @@ class File(Parameter):
 class Depends:
     dependency: Callable[..., Any] | None = None
     use_cache: bool = True
-    scope: str | None = "request"
+    scope: str | None = None
+    max_concurrency: int | None = field(default=None, kw_only=True)
+    _concurrency: DependencyLimit | None = field(default=None, kw_only=True, repr=False)
 
     def __post_init__(self) -> None:
         if self.dependency is not None and not callable(self.dependency):
             raise TypeError("Depends expects a callable dependency")
         if type(self.use_cache) is not bool:
             raise TypeError("Depends use_cache must be a boolean")
-        # FastAPI's scope=None (its default) and scope="function" (exit right
-        # after the handler returns) both mean Bessemer's request scope. Its
-        # generator dependencies exit before the response is sent, except
-        # when background tasks are queued or the response streams: then
-        # they exit after delivery (after the tasks, or the last chunk).
-        if self.scope is None or self.scope == "function":
-            object.__setattr__(self, "scope", "request")
-        if self.scope not in {"request", "app"}:
+        if self.scope not in {None, "function", "request", "app"}:
             raise ValueError("Depends scope must be 'request', 'function' or 'app'")
         if self.scope == "app" and not self.use_cache:
             raise ValueError("application-scoped dependencies must use caching")
+        if self.max_concurrency is None:
+            object.__setattr__(self, "_concurrency", None)
+        elif type(self.max_concurrency) is not int or self.max_concurrency < 1:
+            raise ValueError("max_concurrency must be a positive integer or None")
+        elif self.scope == "app":
+            raise ValueError(
+                "application-scoped dependencies cannot set max_concurrency"
+            )
+        elif (
+            self._concurrency is None
+            or self._concurrency.maximum != self.max_concurrency
+        ):
+            object.__setattr__(
+                self, "_concurrency", DependencyLimit(self.max_concurrency)
+            )
 
 
 @dataclass(frozen=True)

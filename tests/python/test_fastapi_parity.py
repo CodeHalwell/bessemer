@@ -89,8 +89,8 @@ class NamesTests(unittest.TestCase):
             Response().set_cookie("a", "b", partitioned=True)
 
     def test_depends_scope_spellings(self):
-        self.assertEqual(Depends(lambda: 1, scope=None).scope, "request")
-        self.assertEqual(Depends(lambda: 1, scope="function").scope, "request")
+        self.assertIsNone(Depends(lambda: 1, scope=None).scope)
+        self.assertEqual(Depends(lambda: 1, scope="function").scope, "function")
         with self.assertRaises(ValueError):
             Depends(lambda: 1, scope="session")
 
@@ -102,9 +102,9 @@ class NamesTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             Body(media_type="text/plain")
         self.assertIs(Query(default_factory=list).default_factory, list)
-        # Options FastAPI accepts but Bessemer cannot honour fail loudly.
+        self.assertEqual(Query(max_digits=5).max_digits, 5)
         with self.assertRaises(TypeError):
-            Query(max_digits=5)
+            Query(max_digits=True)
 
 
 class OptionsTests(unittest.TestCase):
@@ -245,11 +245,9 @@ class OptionsTests(unittest.TestCase):
 
     def test_unsupported_options_fail(self):
         with self.assertRaises(ValueError):
-            App(redoc_url="/redoc")
-        with self.assertRaises(ValueError):
             App(debug=True)
         with self.assertRaises(ValueError):
-            App().add_middleware(CORSMiddleware, allow_origin_regex=".*")
+            App().add_middleware(CORSMiddleware, allow_origin_regex="[")
 
     def test_lifespan_and_event_handlers_are_exclusive(self):
         async def lifespan(app):  # pragma: no cover - never entered
@@ -1051,14 +1049,15 @@ class ParameterAndFieldParityTests(unittest.TestCase):
             )
             self.assertEqual(embed_mult_fail.status_code, 422)
 
-        bad_app = App()
+        finite_app = App()
 
-        @bad_app.get("/unsupported")
-        async def unsupported(x: Annotated[float, Field(allow_inf_nan=False)]):
+        @finite_app.get("/finite")
+        async def finite(x: Annotated[float, Field(allow_inf_nan=False)]):
             return {"x": x}
 
-        with self.assertRaises(ValueError):
-            bad_app.build()
+        with TestClient(finite_app) as client:
+            self.assertEqual(client.get("/finite?x=1.25").json(), {"x": 1.25})
+            self.assertEqual(client.get("/finite?x=inf").status_code, 422)
 
     def test_query_pydantic_model(self):
         from typing import Literal

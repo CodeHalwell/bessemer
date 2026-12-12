@@ -3,7 +3,7 @@
 #
 #   gcp.sh up      create the server and client VMs in one zone
 #   gcp.sh run     bootstrap both and run the comparison (see run_two_machines.sh)
-#   gcp.sh down    delete both VMs and the placement policy
+#   gcp.sh down [RUN_ID]  delete both VMs and the placement policy
 #   gcp.sh all     up, run, then down even if the run fails
 #
 # Needs an authenticated gcloud with a default project (or PROJECT set) and
@@ -66,25 +66,71 @@ run() {
     --configs "$CONFIGS" --connections "$CONNECTIONS" "$@"
 }
 
+retry_policy() {
+  local wanted=$1 entry actual description
+  entry=$(gc compute resource-policies list --filter="name=$policy AND region:($region)" \
+    --format='value(name,description)') || return 1
+  [[ -n $entry ]] || return 0
+  IFS=$'\t' read -r actual description <<< "$entry"
+  if [[ $entry == *$'\n'* || $actual != "$policy" ]]; then
+    echo "refusing cleanup: unexpected placement policy inventory" >&2
+    return 1
+  fi
+  if [[ ! $description =~ ^bessemer-bench-([0-9a-f]{32})$ ]]; then
+    [[ -z $wanted ]] && return 0
+    echo "refusing cleanup: cannot establish ownership of $policy" >&2
+    return 1
+  fi
+  local owner=${BASH_REMATCH[1]}
+  if [[ -z $wanted ]]; then
+    echo "no VMs remain; verify the owner of $policy and retry: gcp.sh down $owner" >&2
+    return 1
+  fi
+  if [[ $wanted != "$owner" ]]; then
+    echo "refusing cleanup: run ID does not match $policy" >&2
+    return 1
+  fi
+  run_id=$wanted
+  delete_policy retry
+}
+
 down() {
-  local name owner entry actual purpose found=
+  local wanted=${1-} name owner entry actual purpose found=
+  if (( $# > 1 )) || [[ -n $wanted && ! $wanted =~ ^[0-9a-f]{32}$ ]]; then
+    echo "usage: gcp.sh down [RUN_ID]" >&2
+    return 2
+  fi
   for name in "$server" "$client"; do
     entry=$(gc compute instances list --zones "$ZONE" \
       --filter="name=$name" --format='value(name,labels.purpose,labels.run)') || return 1
     [[ -n $entry ]] || continue
     IFS=$'\t' read -r actual purpose owner <<< "$entry"
     if [[ $actual != "$name" || $purpose != bessemer-bench || ! $owner =~ ^[0-9a-f]{32}$ ||
-          ( -n $found && $owner != "$found" ) ]]; then
+          ( -n $found && $owner != "$found" ) || ( -n $wanted && $owner != "$wanted" ) ]]; then
       echo "refusing cleanup: cannot establish ownership of $name" >&2
       return 1
     fi
     found=$owner
     if [[ $name == "$server" ]]; then created_server=true; else created_client=true; fi
   done
-  [[ -n $found ]] || return 0
+  if [[ -z $found ]]; then
+    retry_policy "$wanted"
+    return
+  fi
   run_id=$found
   created_policy=true
   cleanup_run
+}
+
+delete_policy() {
+  local owner
+  owner=$(gc compute resource-policies describe "$policy" --region "$region" --format='value(description)') || return 1
+  if [[ $owner == "bessemer-bench-$run_id" ]]; then
+    gc compute resource-policies delete "$policy" --region "$region" --quiet
+  elif [[ ${1-} == retry ]]; then
+    echo "refusing cleanup: ownership changed for $policy" >&2
+    return 1
+  fi
 }
 
 cleanup_run() {
@@ -98,10 +144,7 @@ cleanup_run() {
     fi
   done
   if $created_policy; then
-    owner=$(gc compute resource-policies describe "$policy" --region "$region" --format='value(description)') || return 1
-    if [[ $owner == "bessemer-bench-$run_id" ]]; then
-      gc compute resource-policies delete "$policy" --region "$region" --quiet || failed=1
-    fi
+    delete_policy || failed=1
   fi
   return "$failed"
 }
@@ -111,7 +154,7 @@ shift || true
 case "$action" in
   up) trap 'cleanup_run || exit 1' EXIT; up; trap - EXIT ;;
   run) run "$@" ;;
-  down) down ;;
+  down) down "$@" ;;
   all)
     trap 'cleanup_run || exit 1' EXIT
     up

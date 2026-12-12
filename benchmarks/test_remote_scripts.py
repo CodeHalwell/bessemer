@@ -98,6 +98,58 @@ class RemoteScriptsTests(unittest.TestCase):
         self.assertIn("cannot establish ownership", result.stderr)
         self.assertNotIn(" delete ", self.log.read_text())
 
+    def test_explicit_down_can_retry_policy_deletion_after_both_vms_are_gone(self):
+        owner = "a" * 32
+        self.command(
+            "gcloud",
+            f"""case "$*" in
+            *"resource-policies list"*) printf 'bessemer-bench-placement\tbessemer-bench-%s\n' {owner};;
+            *"resource-policies describe"*) echo bessemer-bench-{owner};;
+            esac""",
+        )
+        pending = self.script("gcp.sh", "down")
+        self.assertNotEqual(pending.returncode, 0)
+        self.assertIn(f"down {owner}", pending.stderr)
+        self.assertNotIn(" delete ", self.log.read_text())
+
+        wrong_owner = self.script("gcp.sh", "down", "b" * 32)
+        self.assertNotEqual(wrong_owner.returncode, 0)
+        self.assertNotIn(" delete ", self.log.read_text())
+
+        retry = self.script("gcp.sh", "down", owner)
+        self.assertEqual(retry.returncode, 0, retry.stderr)
+        deletions = [
+            line for line in self.log.read_text().splitlines() if " delete " in line
+        ]
+        self.assertEqual(len(deletions), 1)
+        self.assertIn("resource-policies delete bessemer-bench-placement", deletions[0])
+
+    def test_policy_only_retry_preserves_a_policy_whose_owner_changed(self):
+        owner = "a" * 32
+        replacement = "b" * 32
+        self.command(
+            "gcloud",
+            f"""case "$*" in
+            *"resource-policies list"*) printf 'bessemer-bench-placement\tbessemer-bench-%s\n' {owner};;
+            *"resource-policies describe"*) echo bessemer-bench-{replacement};;
+            esac""",
+        )
+        result = self.script("gcp.sh", "down", owner)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("ownership changed", result.stderr)
+        self.assertNotIn(" delete ", self.log.read_text())
+
+    def test_empty_down_is_idempotent_and_reports_inventory_errors(self):
+        for list_result in (0, 1):
+            with self.subTest(list_result=list_result):
+                self.command(
+                    "gcloud",
+                    f'case "$*" in *"resource-policies list"*) exit {list_result};; esac',
+                )
+                result = self.script("gcp.sh", "down")
+                self.assertEqual(result.returncode, list_result)
+                self.assertNotIn(" delete ", self.log.read_text())
+
     def test_runner_only_uses_its_own_remote_workspaces(self):
         self.command(
             "git", 'case "$*" in *--show-toplevel*) pwd;; *--short*) echo abc;; esac'

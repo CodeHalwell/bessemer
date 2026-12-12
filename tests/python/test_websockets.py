@@ -278,12 +278,11 @@ class WebSocketBuildTests(unittest.TestCase):
             def sync(websocket: WebSocket):
                 pass
 
-        @app.websocket("/bad")
-        async def bad(websocket: WebSocket, limit: int = 3):
+        @app.websocket("/valid")
+        async def valid(websocket: WebSocket, limit: int = 3):
             pass
 
-        with self.assertRaisesRegex(ValueError, "WebSocket object"):
-            app.build()
+        app.build()
         app = App()
 
         @app.get("/http")
