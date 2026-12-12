@@ -210,7 +210,7 @@ class ResponseModelOptionTests(unittest.TestCase):
         with self.assertRaises(TypeError):
             app.get("/", response_model_exclude_none=1)
         with self.assertRaises(TypeError):
-            app.get("/", response_model_include=["name"])
+            app.get("/", response_model_include="name")
 
 
 if __name__ == "__main__":

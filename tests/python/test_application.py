@@ -69,9 +69,6 @@ class ApplicationTests(unittest.TestCase):
             app.build()
 
     def test_invalid_signatures_fail_at_startup(self):
-        async def untyped(value):
-            return value
-
         async def missing_path():
             return {}
 
@@ -82,7 +79,6 @@ class ApplicationTests(unittest.TestCase):
             return values
 
         for path, handler in (
-            ("/", untyped),
             ("/{item_id}", missing_path),
             ("/", invalid_default),
             ("/", variadic),
@@ -135,14 +131,17 @@ class ApplicationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "ambiguous"):
             app.build()
 
-    def test_typed_container_contents_require_a_model(self):
+    def test_typed_container_contents_require_pydantic(self):
         app = App()
 
         @app.post("/")
         async def create(item: dict[str, int]):
             return item
 
-        with self.assertRaisesRegex(ValueError, "Pydantic"):
+        with (
+            patch.dict("sys.modules", {"pydantic": None}),
+            self.assertRaisesRegex(ValueError, "Pydantic"),
+        ):
             app.build()
 
 

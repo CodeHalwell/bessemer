@@ -40,6 +40,162 @@ Python application routes remain Tier 2. Native health, static documentation and
 native control rejections do not execute a Python handler. The specified Tier 1
 batching/native coroutine path and its performance targets are not qualified.
 
+## 12 December 2026 application migrations and request lifecycle
+
+Review builds from `cc373be` plus local changes address the twelve findings
+from the application review. On an external asyncio host, a previous
+disconnect poll no longer strands an idle stream. The deadline starts at
+admission and includes body reads in middleware. Single-slot probes
+confirmed that the next request returned 200 after the disconnect or
+504, with cancellation cleanup still inside the slot. Changing dependency
+overrides keeps unchanged application resources alive. An override
+cancelled during setup closes its resources in the original context.
+
+The [compatibility suite](fastapi-parity.md#compatibility-check-on-12-december-2026)
+covers Pydantic scalar parameters, nullable unions, repeated form values,
+attribute-backed responses and preflight before native routing. WebSocket
+handshakes respect dependency order and registered HTTP exception handlers.
+Typed sends check the connection state. Named client schemas retain body
+constraints and computed outputs. Custom operation IDs work with password
+forms, including IDs whose normalised component names collide.
+
+| Application | Observed result on the installed macOS wheel |
+| --- | --- |
+| [FastAPI full-stack backend](https://github.com/fastapi/full-stack-fastapi-template/tree/a727535488542228dc19b13f217a104ad317c122/backend) | Changing imports only passed 48/48 route tests and matched 23/23 HTTP statuses on both native and hosted Bessemer. The allowed origin, malformed-email 422 and complete OpenAPI document matched FastAPI, including 15 paths, 23 operation IDs and 18 schemas. |
+| [Barcode API](https://github.com/sahilrupani/barcode-api/tree/effa6c1ed64ceeca40e12d0ce868e5a4c8d56333) | With an explicit origin for credentialed CORS, all 14 hosted tests passed and 15 native comparisons matched, including preflight. |
+| FastAPI 0.165.0 examples | SQLModel, OAuth, WebSocket chat and router examples matched all 28 checks on each transport. |
+
+The full-stack fixture used in-memory SQLite with adapted UUID binding
+and intercepted email delivery. It did not exercise PostgreSQL, SMTP,
+the frontend or deployment. Bessemer retains strict scalar JSON body
+types and requires nullable annotations for `None` defaults. The default
+1.x schema remains inline. Native health stays Tier 0 and Python bridge
+routes stay Tier 2.
+
+### Final installed-wheel checks
+
+Each cell gives passed and skipped or ignored counts. The Linux runs
+used release builds. macOS used the development wheel. The three strict
+io_uring regressions also passed on Linux.
+
+| Local arm64 platform | Rust | Python | Benchmark tests |
+| --- | ---: | ---: | ---: |
+| macOS CPython 3.13.18 | 430 / 2 | 1,737 / 26 | 95 / 3 |
+| Linux CPython 3.13.11 | 453 / 2 | 1,754 / 9 | 98 / 0 |
+| Linux CPython 3.14.3t, GIL disabled | 453 / 2 | 1,735 / 28 | 98 / 0 |
+
+The forced asyncio tests passed separately on both Linux builds. The
+timing-dependent GIL test skipped in the 3.13 Linux run and passed on
+its own. Together these runs exercised 1,759 of the 1,763 distinct
+Python tests. The four remaining supervisor tests require Windows.
+Two startup timing tests failed in an earlier macOS run during concurrent
+builds. Both passed in the final complete `scripts/check.sh` run, as did
+Ruff, Clippy, formatting and shell syntax checks.
+
+All 385 focused compatibility and regression checks passed on the three
+platforms with Starlette 1.7.0. They also passed on macOS with Starlette
+1.10.0, the benchmark version. The full application probes used 1.7.0.
+
+### GCP comparison of the local build
+
+On 12 December the local review build and the PyPI 1.0.0 wheel ran
+alongside FastAPI 0.165.0 and Rust Axum 0.8.9. The source archive SHA-256
+was `da409537a7e331670848f746763b6c7e154709e3cc2ef53a42941ae8110b9b7c`.
+Both Bessemer builds report version 1.0.0. The harness checked separate
+wheel and live native binary digests for each Python build.
+
+The table covers typed path and query binding with 64 persistent clients.
+Rates are median HTTP 200 replies per second. Comparisons are medians of
+three paired ratios, so they can differ from the ratio of median rates.
+
+| CPython | CPUs | Local replies/s | vs PyPI 1.0.0 | / FastAPI | Share of Axum |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Standard 3.14.7 | 1 | 121,745 | +2.6% | 13.83× | 81.9% |
+| Free-threaded 3.14.7t | 1 | 115,814 | −1.2% | 13.59× | 79.5% |
+| Standard 3.14.7 | 4 | 227,106 | +1.2% | 6.76× | 99.8% |
+| Free-threaded 3.14.7t | 4 | 232,174 | +1.9% | 7.15× | 97.2% |
+
+The c3-standard-8 server exposed four physical cores. A separate
+e2-highcpu-16 generated load over the private network in us-central1-a.
+Python used a process per assigned core. Axum used one Tokio scheduler
+thread per core in the same locked binary across passes. Each scored
+observation used one second of warmup and four timed seconds, with
+16 or 64 clients depending on the workload.
+
+All 88 smoke and 528 scored observations qualified. The scored runs
+recorded 98,556,806 HTTP 200 responses and zero other responses or
+transport errors. The free-threaded progress stream stalled after 240
+observations. The controller reported the SSH failure. The client had
+completed the run. A separate transfer verified the remote digest and
+the entire streamed prefix, and both copies matched byte for byte.
+All 792 round pairs were independently checked against the raw data.
+An independent GCP inventory at 15:28 UTC confirmed removal of the study
+VMs, disks, firewall rules, subnet and network.
+
+Across 44 cases the median throughput change from the published wheel
+ranged from −2.6% to +4.9%. The largest decrease was the free-threaded
+single-worker 256-model response with 16 clients. The three rotating
+rounds leave one of the four starting positions unused. These short
+HTTP comparisons leave the formal M0 performance gate open.
+
+## 12 December 2026 FastAPI compatibility checks
+
+Local development wheels from `cc373be` with the review changes passed
+the initial 95 shared scenarios
+against FastAPI 0.165.0 and Starlette 1.7.0. Each interpreter ran both
+frameworks. Another 81 checks reused existing contracts through Starlette's
+ASGI client. Separate checks cover public callables, status constants,
+constructor keywords and generated schemas. The Python 3.13 CI job
+requires the pinned reference packages.
+
+The review covers registration, request and form limits, dependency
+concurrency and cleanup, JSON Lines and SSE, documentation, callbacks,
+webhooks, CORS, gzip and test client streaming. The
+[external ASGI adapter](application-api.md#external-asgi-hosting) adds
+HTTP and WebSocket dispatch on an asyncio host, lifespan resources,
+middleware before routing and bounded admission through cancellation.
+Native WebSockets can return HTTP denials and receive ASGI messages.
+Shutdown now distinguishes cancellation of a completed response from
+exceptions raised inside dependency cleanup. Native health remains Tier 0
+and Python bridge routes remain Tier 2.
+
+| Targeted local checks | Passed | Skipped |
+| --- | ---: | ---: |
+| macOS arm64 CPython 3.13.18 installed wheel, Pydantic 2.14.4, reference packages | 596 | 0 |
+| Additional macOS WebSocket, HTTP/2 and CLI run, with some overlap | 51 | 0 |
+| macOS with Pydantic 2.10.6 | 105 | 12 |
+| macOS without optional dependencies | 43 | 25 |
+| Linux arm64 CPython 3.13.11 installed wheel | 319 | 0 |
+| Linux arm64 CPython 3.14.3t installed wheel | 319 | 0 |
+| Rust WebSocket library tests, including denial budgets | 15 | 0 |
+
+Each Linux run used 15 modules and two shutdown regressions. The GIL was
+disabled before and after the 3.14t tests. Optional packages account for
+the skips in the smaller macOS environments. Ruff, Rust formatting and
+library Clippy passed. These were focused local runs. The full repository
+suite and remote CI were outside this check.
+
+A Uvicorn 0.56.0 loopback run exercised lifespan, typed requests, 422
+errors, JSON Lines, idle-stream disconnect cleanup, a WebSocket upgrade
+and a 429 denial with a retry header. Two Python clients generated from
+the [inventory schemas](fastapi-parity.md#generated-clients) parsed all
+12 expected responses against Bessemer. The native HTTP/2 probe
+confirmed that a denied extended CONNECT left the connection usable.
+
+A short Linux arm64 diagnostic compared an earlier review wheel with an
+intermediate build of these changes. One worker and one persistent client
+on separate CPUs exercised a typed request and a four-row JSON Lines
+stream on both interpreters. All 30,464 measured responses matched the
+expected status, media type and bytes. Three 0.6-second samples per case
+varied too much to infer a performance change. The formal performance
+gate remains open. See [remaining improvements](fastapi-parity.md#remaining-improvements).
+
+## 12 December 2026 follow-up on main
+
+Body limits still apply when Pydantic validators replace container validation. Validator type errors on explicit JSON null use the same request validation response as other inputs. Process-worker HTTP exceptions retain subclass slots, and TestClient HTTPS simulation is scoped to its server. The benchmark teardown accepts a verified run ID to retry deletion of a placement policy after its VMs are gone.
+
+An installed macOS arm64 CPython 3.13 wheel passed 241 focused tests with Pydantic 2.14.4 and 122 validation, parity and model tests with Pydantic 2.10.6. Ten mocked remote-script tests passed.
+
 ## 11 December 2026 follow-up to the RC13 review
 
 The fixes first tested on `d433f4b` have been rebased onto the 1.0.0

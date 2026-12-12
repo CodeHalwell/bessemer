@@ -19,6 +19,7 @@ extension-module = ["pyo3/extension-module"]
 
 [dependencies]
 axum = "0.8"
+regex = { version = "1", default-features = false, features = ["std", "unicode"] }
 # No `auto-initialize` here: it requires a shared libpython, which the static
 # manylinux interpreters used for release wheels do not ship. Tests get it
 # through the dev-dependency below; the M0 binary initializes Python itself.

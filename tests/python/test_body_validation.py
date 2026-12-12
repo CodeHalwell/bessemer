@@ -31,7 +31,13 @@ class BodyValidationTests(unittest.TestCase):
             return x
 
         if PYDANTIC:
-            from pydantic import AfterValidator, BeforeValidator
+            from pydantic import (
+                AfterValidator,
+                BaseModel,
+                BeforeValidator,
+                PlainValidator,
+                WrapValidator,
+            )
 
             incremented = Annotated[int, AfterValidator(lambda value: value + 1)]
             maybe_number = Annotated[
@@ -57,6 +63,45 @@ class BodyValidationTests(unittest.TestCase):
             @app.post("/limited")
             async def limited(
                 x: Annotated[list, Body(max_length=1), BeforeValidator(flatten)],
+            ):
+                return x
+
+            @app.post("/limited-plain")
+            async def limited_plain(
+                x: Annotated[
+                    list | None,
+                    Body(max_length=1),
+                    PlainValidator(lambda value: [1, 2] if value is None else value),
+                ],
+            ):
+                return x
+
+            @app.post("/limited-wrap")
+            async def limited_wrap(
+                x: Annotated[
+                    list,
+                    Body(max_length=1),
+                    WrapValidator(lambda value, handler: [*handler(value), 1]),
+                ],
+            ):
+                return x
+
+            class Payload(BaseModel):
+                number: int
+
+            @app.post("/limited-model")
+            async def limited_model(
+                x: Annotated[
+                    Payload, Body(max_length=1), PlainValidator(Payload.model_validate)
+                ],
+            ):
+                return x
+
+            @app.post("/reject-null")
+            async def reject_null(
+                x: Annotated[
+                    int | None, Body(), PlainValidator(lambda value: int(value))
+                ],
             ):
                 return x
 
@@ -100,3 +145,23 @@ class BodyValidationTests(unittest.TestCase):
         self.assertEqual(self.post("/limited", b"[[1]]").json(), [1])
         self.assertEqual(self.post("/limited", b"[[1,2]]").status_code, 422)
         self.assertEqual(self.post("/limited", b"2").status_code, 422)
+
+    @unittest.skipUnless(PYDANTIC, "needs Pydantic")
+    def test_body_limits_apply_when_a_validator_replaces_validation(self):
+        for route, accepted, rejected in (
+            ("/limited-plain", b"[1]", (b"[1,2]", b"null")),
+            ("/limited-wrap", b"[]", (b"[1]",)),
+            ("/limited-model", b'{"number":1}', (b'{"number":1,"extra":2}',)),
+        ):
+            with self.subTest(route=route):
+                self.assertEqual(self.post(route, accepted).status_code, 200)
+                for value in rejected:
+                    with self.subTest(value=value):
+                        self.assertEqual(self.post(route, value).status_code, 422)
+
+    @unittest.skipUnless(PYDANTIC, "needs Pydantic")
+    def test_explicit_null_and_non_null_report_the_same_type_error(self):
+        null = self.post("/reject-null", b"null")
+        non_null = self.post("/reject-null", b"{}")
+        self.assertEqual((null.status_code, non_null.status_code), (422, 422))
+        self.assertEqual(null.json(), non_null.json())

@@ -17,7 +17,9 @@ from urllib.parse import urlsplit
 _HEADER = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+\Z", re.ASCII)
 _ENVIRONMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,127}\Z", re.ASCII)
 _HOST_LABEL = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\Z", re.ASCII)
-_METHODS = frozenset({"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"})
+_METHODS = frozenset(
+    {"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "QUERY"}
+)
 _SETTINGS = frozenset(
     {
         "cors",
@@ -138,11 +140,32 @@ def _origin(value: str) -> bool:
     )
 
 
+def _origin_options(value):
+    private = value.get("allow_private_network", False)
+    if type(private) is not bool:
+        raise ValueError("allow_private_network must be a bool")
+    options = {"allow_private_network": True} if private else {}
+    pattern = value.get("allow_origin_regex")
+    if pattern is not None:
+        if not isinstance(pattern, str) or len(pattern.encode()) > 2048:
+            raise ValueError(
+                "allow_origin_regex must be a string of at most 2048 bytes"
+            )
+        try:
+            re.compile(pattern)
+        except re.error as error:
+            raise ValueError("invalid CORS origin regular expression") from error
+        options["allow_origin_regex"] = pattern
+    return options
+
+
 def _cors_dict(value: Any) -> dict[str, Any]:
     if isinstance(value, CORS):
         value = value.to_dict()
     if not isinstance(value, dict) or set(value) - {
         "origins",
+        "allow_origin_regex",
+        "allow_private_network",
         "allow_methods",
         "allow_headers",
         "expose_headers",
@@ -150,6 +173,7 @@ def _cors_dict(value: Any) -> dict[str, Any]:
         "max_age",
     }:
         raise ValueError("cors must be CORS or a dictionary of supported CORS settings")
+    options = _origin_options(value)
     origins = _string_list(value.get("origins", []), "cors origins")
     if any(len(origin) > 2048 or not _origin(origin) for origin in origins):
         raise ValueError("cors origins must be HTTP(S) origins, null or *")
@@ -185,6 +209,7 @@ def _cors_dict(value: Any) -> dict[str, Any]:
     if type(age) is not int or not 0 <= age <= 86_400:
         raise ValueError("cors max_age must be an integer between 0 and 86400")
     return {
+        **options,
         "origins": origins,
         "allow_methods": methods,
         "allow_headers": headers,
@@ -204,18 +229,11 @@ class CORS:
     expose_headers: Sequence[str] = field(default_factory=tuple)
     allow_credentials: bool = False
     max_age: int = 600
+    allow_origin_regex: str | None = None
+    allow_private_network: bool = False
 
     def __post_init__(self) -> None:
-        validated = _cors_dict(
-            {
-                "origins": self.origins,
-                "allow_methods": self.allow_methods,
-                "allow_headers": self.allow_headers,
-                "expose_headers": self.expose_headers,
-                "allow_credentials": self.allow_credentials,
-                "max_age": self.max_age,
-            }
-        )
+        validated = _cors_dict(vars(self))
         for name in ("origins", "allow_methods", "allow_headers", "expose_headers"):
             object.__setattr__(self, name, tuple(validated[name]))
 
@@ -223,6 +241,7 @@ class CORS:
         # Validate at App construction too; copying lists keeps later caller
         # mutations out of the frozen native runtime settings.
         return {
+            **_origin_options(vars(self)),
             "origins": list(self.origins),
             "allow_methods": list(self.allow_methods),
             "allow_headers": list(self.allow_headers),
@@ -244,12 +263,16 @@ class Compression:
     gzip: bool = True
     br: bool = True
     min_size: int = 1024
+    gzip_level: int | None = None
 
     def __post_init__(self) -> None:
         _compression_dict(self.to_dict())
 
     def to_dict(self) -> dict[str, Any]:
-        return {"gzip": self.gzip, "br": self.br, "min_size": self.min_size}
+        options = {"gzip": self.gzip, "br": self.br, "min_size": self.min_size}
+        if self.gzip_level is not None:
+            options["gzip_level"] = self.gzip_level
+        return options
 
 
 def _compression_dict(value: Any) -> dict[str, Any]:
@@ -257,7 +280,12 @@ def _compression_dict(value: Any) -> dict[str, Any]:
         value = {}
     if isinstance(value, Compression):
         value = value.to_dict()
-    if not isinstance(value, dict) or set(value) - {"gzip", "br", "min_size"}:
+    if not isinstance(value, dict) or set(value) - {
+        "gzip",
+        "br",
+        "min_size",
+        "gzip_level",
+    }:
         raise ValueError(
             "compression must be Compression, True or a dictionary of gzip, br "
             "and min_size"
@@ -273,6 +301,11 @@ def _compression_dict(value: Any) -> dict[str, Any]:
     size = value.get("min_size", 1024)
     if type(size) is not int or not 0 <= size <= 1 << 30:
         raise ValueError("compression min_size must be an integer from 0 to 2**30")
+    if "gzip_level" in value:
+        level = value["gzip_level"]
+        if type(level) is not int or not 0 <= level <= 9 or not result["gzip"]:
+            raise ValueError("gzip_level requires gzip and an integer from 0 to 9")
+        result["gzip_level"] = level
     result["min_size"] = size
     return result
 
@@ -524,8 +557,7 @@ class CORSMiddleware(_NativeMiddleware):
     """Starlette's ``CORSMiddleware`` options, served by native CORS.
 
     Unlike Starlette, a wildcard origin cannot be combined with credentials:
-    list the exact origins instead. ``allow_origin_regex`` and
-    ``allow_private_network`` are not supported and fail.
+    list exact origins or supply a full-match origin pattern.
     """
 
     def __init__(
@@ -540,12 +572,6 @@ class CORSMiddleware(_NativeMiddleware):
         expose_headers: Sequence[str] = (),
         max_age: int = 600,
     ) -> None:
-        if allow_origin_regex is not None:
-            raise ValueError(
-                "allow_origin_regex is not supported; list allow_origins exactly"
-            )
-        if allow_private_network:
-            raise ValueError("allow_private_network is not supported")
         methods = list(allow_methods)
         if "*" in methods:
             methods = ["*"]
@@ -554,6 +580,8 @@ class CORSMiddleware(_NativeMiddleware):
             "cors",
             CORS(
                 origins=tuple(allow_origins),
+                allow_origin_regex=allow_origin_regex,
+                allow_private_network=allow_private_network,
                 allow_methods=tuple(methods),
                 allow_headers=tuple(allow_headers),
                 expose_headers=tuple(expose_headers),
@@ -561,22 +589,26 @@ class CORSMiddleware(_NativeMiddleware):
                 max_age=max_age,
             ),
         )
+        app._cors_middleware = True
 
 
 class GZipMiddleware(_NativeMiddleware):
     """Starlette's ``GZipMiddleware``, served by native gzip compression.
 
-    ``minimum_size`` is honoured; Bessemer picks its own compression level,
-    so ``compresslevel`` must stay at Starlette's default.
+    ``compresslevel`` applies to both buffered and streamed responses.
     """
 
     def __init__(
         self, app: Any, minimum_size: int = 500, compresslevel: int = 9
     ) -> None:
-        if compresslevel != 9:
-            raise ValueError("compresslevel is not configurable in Bessemer")
+        if type(compresslevel) is not int or not 0 <= compresslevel <= 9:
+            raise ValueError("compresslevel must be an integer from 0 to 9")
         self._configure(
-            app, "compression", Compression(gzip=True, br=False, min_size=minimum_size)
+            app,
+            "compression",
+            Compression(
+                gzip=True, br=False, min_size=minimum_size, gzip_level=compresslevel
+            ),
         )
 
 
@@ -646,7 +678,10 @@ class HTTPSRedirectMiddleware(BaseHTTPMiddleware):
             # Behind a prefix-stripping proxy the external path starts with
             # root_path, as the slash redirects' Location does.
             root = _root_path(request)
-            if root:
+            if root and not (
+                getattr(request, "_testclient_root", "")
+                and (url.path == root or url.path.startswith(root + "/"))
+            ):
                 url = url.replace(path=root + url.path)
             return RedirectResponse(str(url), status_code=307)
         return await call_next(request)
@@ -657,12 +692,25 @@ def _root_path(request: Any) -> str:
     app = getattr(request, "app", None)
     while getattr(app, "_mounted", None):
         app = app._mounted[0]
-    return getattr(app, "root_path", "") or ""
+    return getattr(app, "root_path", "") or getattr(request, "_testclient_root", "")
+
+
+def _wsgi_attribute(name: str):
+    if name != "WSGIMiddleware":
+        raise AttributeError(name)
+    from starlette.middleware.wsgi import WSGIMiddleware
+
+    return WSGIMiddleware
 
 
 def _register_submodules() -> None:
     import sys
     import types
+
+    wsgi = types.ModuleType(f"{__name__}.wsgi")
+    wsgi.__getattr__ = _wsgi_attribute
+    wsgi.__all__ = ["WSGIMiddleware"]
+    sys.modules[wsgi.__name__] = globals()["wsgi"] = wsgi
 
     for subname, attr, cls in (
         ("cors", "CORSMiddleware", CORSMiddleware),

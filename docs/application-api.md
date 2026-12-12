@@ -6,8 +6,8 @@ responses and native control rejections are **Tier 0**. The generated Rust
 handler path, full FastAPI compatibility and the specification's performance
 and platform gates remain unfinished; see [production readiness](production-readiness.md).
 
-Coming from FastAPI? The [parity assessment](fastapi-parity.md) maps each
-FastAPI import and option to Bessemer's, and lists what is not supported.
+Coming from FastAPI? The [parity assessment](fastapi-parity.md) covers
+supported imports, options and remaining differences.
 
 Build and install the wheel before running an application:
 
@@ -69,12 +69,15 @@ async def read_item(item_id: int, include_deleted: bool = False):
 app.include_router(items, prefix="/v1")
 ```
 
-`get`, `post`, `put`, `patch`, `delete`, `head` and `options` accept the same
-route options. Use `route(path, methods=[...])` for several methods. Options are
-`status_code`, `timeout`, `dependencies`, `response_model`, `tags`,
-`operation_id`, `summary`, `description`, `include_in_schema`, `name` and the
-`response_model_*` options below. Router prefixes,
-tags and dependencies compose when routers are included. Path parameters must
+`get`, `post`, `put`, `patch`, `delete`, `head`, `options` and `trace` accept
+the same route options. Use `route(path, methods=[...])` for several methods.
+Options include `status_code`, `timeout`, `dependencies`, `max_body_size`,
+`form_limits`, `response_class`, `response_model` and the `response_model_*`
+options below. Set `name` for URL lookup. OpenAPI options include `tags`,
+`operation_id`, `summary`, `description`, `include_in_schema`, `responses`,
+`response_description`, `deprecated`, `callbacks` and `openapi_extra`.
+Router prefixes, tags and dependencies compose when routers are included.
+Path parameters must
 occupy a whole segment, such as `/items/{item_id}`. Duplicate or ambiguous
 routes, unresolved annotations and unsupported signatures fail at startup.
 Literal route paths/prefixes must be ASCII; declare a Unicode literal explicitly
@@ -84,9 +87,9 @@ path parameters are decoded normally and remain supported.
 `include_router` takes a router's routes and lifespan. Given another `App`
 (or its `.router`, which is the app itself) it takes the same and nothing
 else, so it raises `TypeError` when that app has exception handlers,
-middleware, mounted apps, dependency overrides or server options, which would
-otherwise be dropped without notice. Serve such an app with
-[`mount`](#mounting-applications), which keeps them.
+middleware, mounted apps, dependency overrides, telemetry providers or server
+options. Use [`mount`](#mounting-applications) to preserve per-app handlers
+and overrides. Set server options and telemetry on the outermost app.
 
 ### Route names and URLs
 
@@ -95,8 +98,9 @@ Each route is named after its handler unless `name=` is given, as in FastAPI.
 (or `websocket.url_for(...)`) adds the scheme and host. The scheme follows the
 destination: `ws`/`wss` for a WebSocket route, `http`/`https` otherwise, secure
 when the calling request is. Values are converted
-with `str` and percent-encoded, so `/` inside a value becomes `%2F`. A static
-mount takes a name too, and its file as `path`:
+with `str` and percent-encoded. A `/` inside a value becomes `%2F` unless
+the placeholder uses the `path` converter, such as `{filename:path}`.
+A static mount takes a name too, and its file as `path`:
 
 ```python
 app.static("/assets", "static", name="assets")
@@ -111,6 +115,46 @@ async def home(request: Request):
 
 A name with no route, or with different parameters, raises `NoMatchFound`.
 Routers resolve the routes they hold, with their prefixes applied.
+
+### External ASGI hosting
+
+With `bessemer[asgi]` installed, an `App` is an ASGI callable. Use an
+asyncio server with lifespan enabled, for example
+`uvicorn myapp:app --lifespan on`. The host owns the listener and event
+loop. Bessemer uses the compiled handlers, validators and dependency
+cleanup for HTTP and WebSocket sessions. Lifespan startup prepares
+application resources and shutdown closes them. Tests that omit lifespan
+use a temporary worker per request and skip startup and shutdown hooks.
+
+To change the adapter defaults, export a configured callable as
+`myapp:hosted` instead.
+
+```python
+hosted = app.asgi(
+    max_in_flight=128,
+    max_body_size=1_048_576,
+    max_response_size=4_194_304,
+    request_timeout=30,
+)
+```
+
+Each adapter shares its slots between HTTP requests and WebSocket
+sessions, including cancellation cleanup. When full it returns HTTP 503
+or refuses a WebSocket with code 1013. The HTTP deadline runs from admission
+until response start, including body reads by middleware. A shorter route
+deadline uses the same start time. A disconnect still closes an idle stream
+after the application has polled for disconnects. HTTP request bodies are buffered in memory up to
+the smaller of the route and server ceilings. The response size limit
+applies to buffered Python route responses. Configure connection limits,
+WebSocket message limits and network timeouts on the external server.
+
+Hosted HTTP middleware runs before routing and also covers health,
+documentation and unmatched paths. CORS, gzip and trusted hosts use
+Starlette. The adapter rejects native API keys, JWT, rate limits, trusted
+proxies, metrics, native tracing, access logs and Brotli configuration.
+Use the native server for those controls, disk-spooled uploads and native
+request and response byte budgets. Native health remains Tier 0. Hosted
+routes run in Python and do not use the native fast path.
 
 ### Mounting applications
 
@@ -142,8 +186,8 @@ and `url_path_for("admin:reports:daily")` follows them.
 Routing stays a single native table: a mounted route that collides with an
 outer one fails at startup like any duplicate route, and an outer route under
 the prefix is still served. Server-wide settings (CORS, security headers,
-request IDs, JWT, API keys, rate limits, metrics, compression and the rest of
-the `App(...)` options that configure the server) and `lifespan` belong on
+request IDs, JWT, API keys, rate limits, metrics, telemetry, compression and other
+`App(...)` options that configure the server) and `lifespan` belong on
 the outermost app, so mounting an app that sets them fails rather than
 ignoring them. The check repeats at `build()` over every mounted app, and
 adding `CORSMiddleware`, `GZipMiddleware` or `TrustedHostMiddleware` to an
@@ -486,9 +530,15 @@ async def update(
 ```
 
 Markers also work as parameter defaults, for example `page: int = Query(20,
-ge=1)`. Declare metadata once, using either style. Supported metadata is
-`alias`, `description`, `deprecated`, `ge`, `gt`, `le`, `lt`, `min_length`,
-`max_length` and `pattern`. Constraints must match the input type. Patterns use
+ge=1)`. Declare metadata once, using either style. Markers accept aliases,
+descriptions, examples, deprecation and schema metadata. Constraints include
+`ge`, `gt`, `le`, `lt`, `multiple_of`, `min_length`, `max_length` and `pattern`.
+With Pydantic v2, use `max_digits` and `decimal_places` for `Decimal`,
+`fail_fast` for sequences, and `union_mode="smart"` or `"left_to_right"`
+for unions. A missing input can use `default_factory=` or a declared default.
+Use `validate_default=True` to validate that value when the input is missing.
+
+Constraints must match the input type. Patterns use
 pydantic-core's non-backtracking Rust regex engine; unsupported expressions,
 including lookarounds/backreferences, fail startup. Header names are case
 insensitive. `Header()` changes underscores to hyphens by default;
@@ -497,8 +547,9 @@ must be valid ASCII tokens.
 
 | Annotation | Input contract |
 | --- | --- |
-| `str`, `bool`, `int`, `float` | Native scalar extraction; integers preserve Python precision up to 4096 decimal digits and floats must be finite. |
+| `str`, `bool`, `int`, `float` | Native integers preserve Python precision up to 4096 decimal digits. Floats are finite by default. Pydantic query parameters can allow nonfinite values with `Query(allow_inf_nan=True)`. |
 | `UUID`, `date`, `datetime` | String extraction followed by a compiled Python converter. |
+| Pydantic email, URL and IP types | Validated as scalars. Install `email-validator` for `EmailStr`. |
 | Uniform scalar `Enum` or `Literal` | Native underlying scalar extraction followed by declared-value validation. |
 | `dict`, `list`, `dict[str, Any]`, `list[Any]` | Raw JSON object/array with outer shape validation. |
 | Pydantic v2 model | Whole JSON body with Pydantic validation. |
@@ -508,9 +559,10 @@ A route reads one JSON body, including its dependency graph. A single body
 parameter is the whole body. Several body parameters, or one declared with
 `Body(embed=True)`, are read as the fields of one JSON object keyed by
 parameter name, as in FastAPI; this needs Pydantic (see
-[FastAPI parity](fastapi-parity.md#parameters)). Use a Pydantic model for typed
-container contents. Arbitrary union types and foreign `Annotated` metadata are
-rejected or unsupported.
+[FastAPI parity](fastapi-parity.md#parameters)). Pydantic v2 can validate
+nested typed containers such as `list[dict[str, list[int]]]` and unions such
+as `Annotated[int | str, Body(union_mode="left_to_right")]`. Use
+`Body(discriminator="kind")` for a tagged union of models.
 
 Plain models take a native fast path: when every field is an `int`, `float`,
 `str`, `bool`, list, optional or another plain model, with at most an
@@ -523,7 +575,9 @@ a returned instance of exactly the
 declared response model is encoded natively. Any other body or value goes
 through Pydantic as usual, so coercions, errors and response bytes are the same
 either way; only the time taken changes.
-JSON body defaults must be `None` with a nullable annotation. Body input accepts
+The native JSON body path accepts a `None` default with a nullable annotation.
+For a validated default with Pydantic, use a declaration such as
+`quantity: Annotated[int, Body(validate_default=True)] = 1`. Body input accepts
 `application/json` and `application/*+json`; a declared body with a different
 content type receives `415`. So does one sent with no `Content-Type` at all: a
 browser can post such a body to another site without a CORS preflight, so a
@@ -557,9 +611,12 @@ async def upload(
 The server decodes `application/x-www-form-urlencoded` and
 `multipart/form-data` natively. The multipart parser is strict (RFC 7578), is
 single pass and never copies part data until it hands a file to Python.
-`Form()` fields are scalars with the same conversion and constraints as query
-parameters; a repeated field keeps its last value. `UploadFile` (or
-`File()`) binds a file part. `bytes` with `File()` binds its contents.
+`Form()` accepts scalars and lists of scalars. For repeated fields, a list
+preserves submission order and a scalar keeps the last value. Each occurrence
+counts towards the field limit. An empty scalar string counts
+as missing, so required fields return `422` and optional fields use their
+defaults. Whitespace is preserved. `UploadFile` (or `File()`) binds a file
+part. `bytes` with `File()` binds its contents.
 `list[UploadFile]` binds every part with that name, and a single-file
 parameter that receives several parts returns `422`. An optional file
 parameter needs `| None` and a `None` default. A browser's empty "no file
@@ -584,6 +641,14 @@ a token, text inside quotes is never read as parameters, and an unterminated
 quote, a repeated `name` or `filename`, or text after a quoted value is
 refused. Text parts are decoded as UTF-8 whatever charset they declare;
 invalid bytes become U+FFFD there, where a `Form()` field answers `400`.
+
+Use `async with request.form() as fields` to close files on exit, or call
+`await request.close()` after reading the form. Repeated reads share the
+first parsed result. On the first call, `max_fields` and `max_files` cap
+the number of text fields and files. The combined limit stays at 1,000.
+`max_part_size` limits bytes per multipart text field or the combined
+encoded name and value of a URL-encoded field. If omitted, the server body
+limit applies. These options do not change native `File()` upload limits.
 
 Set `max_upload_size` (`--max-upload-size`, or `App.run(max_upload_size=...)`)
 to accept larger uploads on routes with `File()` or `UploadFile` parameters.
@@ -641,9 +706,11 @@ functions, callable instances, classes with typed constructors, and sync/async
 generator dependencies are supported. `Depends()` can infer a callable class
 from the parameter annotation. Dependency cycles fail at startup.
 
-The default scope is `request`. Repeated uses of the same callable in one route's
-graph share one result. `Depends(call, use_cache=False)` performs a fresh call
-for that binding. `dependencies=[Depends(check)]` on App, Router, inclusion or a
+By default, repeated uses of the same callable with the same scope in a
+request share one result. `Depends(call, use_cache=False)` performs a fresh call
+for that binding. The first result, including a fresh one, seeds the cache.
+Later fresh calls leave it unchanged. A cached parent's uncached children
+still run. `dependencies=[Depends(check)]` on App, Router, inclusion or a
 route executes a dependency without passing its return value to the handler.
 
 `Depends(call, scope="app")` creates one cached resource **per worker process**,
@@ -652,8 +719,22 @@ and other application dependencies, but cannot request headers/query/body,
 `Request`, background tasks or request-scoped dependencies. App scope requires
 caching. Application dependencies close before lifespan exits.
 
-Request generator cleanup (the code after `yield`) is LIFO. When it runs
-depends on the response:
+Use `Depends(database, max_concurrency=8)` or `Security(..., max_concurrency=8)`
+to allow up to eight simultaneous calls per event loop. Reuse one marker to
+share its limit across routes. Separate declarations have independent limits.
+A cache hit needs no new slot. A generator holds its slot through cleanup.
+The limit must be a positive integer and cannot be used with `scope="app"`.
+
+Generator cleanup runs in reverse acquisition order within each scope.
+`scope="function"` closes resources after the handler returns, before
+streaming or background tasks. A request-scoped generator cannot depend
+directly on a function-scoped resource. Explicit `scope="request"` and
+generators with a concurrency limit and no explicit scope defer request
+cleanup until delivery and background work finish, even for a buffered
+response. This applies to the whole request cleanup stack.
+
+For generators without a scope or limit, the usual timing depends on the
+response.
 
 - **A buffered response with no background tasks:** cleanup runs **before the
   response is sent**. If it raises, that error is answered instead of the
@@ -673,7 +754,8 @@ depends on the response:
 When HTTP middleware successfully replaces a stream, Bessemer closes the
 unused iterator and treats the replacement as a normal response. Any
 queued tasks run after delivery of the replacement, before dependency
-cleanup. Without queued tasks, cleanup runs when the iterator closes.
+cleanup. If no tasks or deferred cleanup are pending, Bessemer releases
+the resources when the iterator closes.
 
 When the handler raises, cleanup runs first and is given the exception,
 whatever answers the error afterwards. The request keeps its capacity slot
@@ -685,8 +767,8 @@ during forced termination.
 
 ### Security schemes
 
-`bessemer.security` has FastAPI's security dependencies: `HTTPBearer`,
-`HTTPBasic`, `OAuth2PasswordBearer`, `OAuth2AuthorizationCodeBearer`,
+`bessemer.security` provides `HTTPBearer`, `HTTPBasic`, `HTTPDigest`,
+`OpenIdConnect`, `OAuth2PasswordBearer`, `OAuth2AuthorizationCodeBearer`,
 `APIKeyHeader`, `APIKeyQuery` and `APIKeyCookie`, plus the
 `OAuth2PasswordRequestForm` (and `...Strict`) token-endpoint form.
 
@@ -705,8 +787,8 @@ async def me(token: Annotated[str, Depends(oauth2)]):
 ```
 
 A scheme only extracts credentials. Missing or malformed ones get `401` with a
-`WWW-Authenticate` challenge (`Bearer`, `Basic` with its realm, or `APIKey`);
-with `auto_error=False` the dependency returns `None` instead. Verifying the
+`WWW-Authenticate` challenge (`Bearer`, `Digest`, `Basic` with its realm, or `APIKey`).
+With `auto_error=False` the dependency returns `None` instead. Verifying the
 token or password is the application's job; `App(jwt=JWTAuth(...))` verifies
 JWTs natively before Python runs. Each scheme a route depends on, directly or
 through other dependencies, appears in its OpenAPI `security` requirement and
@@ -754,9 +836,10 @@ async def items(user: Annotated[User, Security(current_user, scopes=["items:read
     ...
 ```
 
-One dependency under different scopes is a separate cached entry, so
-`Depends(current_user)` and `Security(current_user, scopes=["a"])` in one
-request run it twice. OAuth2 and OpenID Connect requirements in OpenAPI list
+A dependency that uses security scopes has a separate cache entry per
+set of scopes. Reordering the same scopes shares the result. A nested
+resource that does not use scopes, such as a database session, is shared
+across checks. OAuth2 and OpenID Connect requirements in OpenAPI list
 the scopes; other schemes keep an empty list. Application-scoped dependencies
 are shared across routes, so no route's scopes reach them and they cannot ask
 for `SecurityScopes`. With native JWTs, `require_scope` checks scopes before
@@ -766,8 +849,9 @@ Python runs.
 
 Annotate parameters with `Request`, `State` or `BackgroundTasks` to inject them.
 They are framework values, not public OpenAPI parameters, and cannot have input
-markers/defaults. `State` supplies `app.state`; `request.state` is a separate
-mutable object for that request.
+markers/defaults. `State` supplies `app.state`. The separate `request.state`
+belongs to the request. Both support attribute and item access, so
+`request.state.user` and `request.state["user"]` read the same value.
 
 ```python
 from bessemer import BackgroundTasks, Request
@@ -783,7 +867,11 @@ Request exposes `method`, raw URI `path`, decoded `path_params`, `query_string`,
 `query_params`, `headers`, `cookies`, `client`, `scheme`, `url`, `request_id`,
 `traceparent` (the request's W3C trace context under `App(otel=...)`, else
 `None`), `app` and `state`. `await request.body()` returns buffered bytes;
-`await request.json()` parses strict finite JSON. Query mapping values use the
+`await request.json()` parses strict finite JSON and caches the result.
+A shared dependency can declare `HTTPConnection` from `bessemer.requests`
+to receive the HTTP request or WebSocket. Either object supports mapping
+access to its scope, including `connection["type"]`.
+Query mapping values use the
 last repeated value. `request.headers.getlist(name)` exposes repeated headers;
 scalar bound headers reject duplicates. Cookie binding and Request.cookies
 share the native parsed view, including simple quoted values. Each pair is
@@ -800,17 +888,18 @@ dependencies and background work, including offloaded sync calls. It is reset
 when the request finishes. The server only passes a request's metadata to
 Python for a route that needs it: one whose handler or dependencies take the
 `Request` (or an injected `Response`, or a `Query`/`Header`/`Cookie`/`Form`
-model), and every route of an app with exception handlers or middleware. On
-every other route `current_request.get()` is a placeholder. Its `method` is
+model), and every Python HTTP route of an app with exception handlers,
+middleware or active telemetry providers. On other Python HTTP routes,
+`current_request.get()` is a placeholder. Its `method` is
 the route's and its `path` is the route template (`/items/{item_id}`, not the
 path requested); `headers`, `query_params`, `cookies` and `path_params` are
 empty, and `client` and `request_id` are `None`. Declare a `Request`
 parameter where the real values are needed.
 
 Background tasks can be sync or async. They run in registration order **after
-the response has been delivered**, while the request's dependencies are still
-open (their cleanup follows the tasks, as described under
-[Dependencies](#dependencies)). They add no latency to the response, but the
+the response has been delivered**, while request-scoped resources are still
+open. Function-scoped resources have already closed (see
+[Dependencies](#dependencies)). Tasks add no latency to the response, but the
 request holds its capacity slot until they finish, and they do not run when
 the response could not be sent. An error in a task is logged and stops the
 tasks after it. They are best effort: not a durable queue or a safe place to
@@ -820,9 +909,9 @@ schedule work whose delivery must survive worker failure.
 
 Ordinary Python JSON values use the route's status code and JSON content type.
 `response_model=Model` or a supported return annotation compiles response
-validation once. Pydantic response models filter undeclared fields and serialize
-with output aliases. Invalid return values produce a generic `500`, rather than
-returning partially valid/private data. `response_model=None` explicitly disables
+validation once. Pydantic response models can read object attributes, including
+nested objects. They filter undeclared fields and serialize with output aliases.
+Invalid return values produce a generic `500`. `response_model=None` explicitly disables
 inferred response-model validation. Without Pydantic, strict primitive/null and
 raw container response annotations are supported; richer models fail startup.
 
@@ -841,8 +930,10 @@ async def missing():
     raise HTTPException(404, "Item not found", headers={"Cache-Control": "no-store"})
 ```
 
-Available classes are `Response` for buffered bytes/strings, `JSONResponse`,
-`PlainTextResponse`, `HTMLResponse` and `RedirectResponse`. An explicit Response
+Use `Response` for buffered bytes or strings, `JSONResponse` for JSON,
+`PlainTextResponse` or `HTMLResponse` for text, `RedirectResponse` for redirects
+and `FileResponse` for files. `ORJSONResponse` and `UJSONResponse` use Bessemer's
+native JSON encoder. An explicit Response
 controls its status, headers and media type. Keep the route's declared status
 aligned with explicit response status for accurate OpenAPI. RedirectResponse
 defaults to `307` and percent-encodes its Location. `set_cookie` and
@@ -900,7 +991,11 @@ They handle failures that reach Python; native framing, authentication,
 body-limit and primitive extraction failures remain native and do not call a
 Python exception handler.
 
-Which handler answers an error follows FastAPI:
+Validation errors expose `errors()`, `body` and `endpoint_ctx`. The context can
+include the route template, handler name, file and line number. Keep these
+details local to the application.
+
+Bessemer selects the handler as follows.
 
 - An `HTTPException` goes to the handler registered for its status code
   (`@app.exception_handler(404)`), or else to one registered for
@@ -917,7 +1012,8 @@ Which handler answers an error follows FastAPI:
   A `ResponseValidationError` has no built-in response of its own: without a
   handler registered for it, it is an unhandled error.
 
-An error that a handler answers is not logged. An error that nothing handled is
+Handled errors stay out of the standard error log. An enabled telemetry
+logger also receives validation failure events. An error that nothing handled is
 logged at `ERROR` on the `bessemer` logger, whether the catch-all handler or
 the built-in `500` answers it. The line `Unhandled <Class> in <METHOD> <route>`
 is followed by a traceback: the file, line and function of each frame and the
@@ -1030,8 +1126,9 @@ Idle iterators hold no response-byte permits. The runtime charges each
 produced chunk before requesting another and retains its permit through
 the transport write.
 
-- Generator dependencies and background tasks run after the last chunk, and the
-  stream holds its request capacity slot until they finish.
+- Request-scoped generator cleanup and background tasks run after the last
+  chunk. The stream holds its request capacity slot until they finish.
+  Use request scope for resources that the iterator needs.
 - If the client disconnects, the iterator is closed and its finalizers and
   dependency cleanup still complete before the slot is released. Background
   tasks run only after a complete stream.
@@ -1118,25 +1215,34 @@ async def room(websocket: WebSocket):
 
 The handshake, framing, masking, fragmentation, UTF-8 validation, ping/pong and
 the close handshake are implemented in Rust (RFC 6455; the `permessage-deflate`
-extension is optional and off by default, as described below). Python
-only ever sees whole messages: `receive()` returns `str` or `bytes`, and
-`receive_text`, `receive_bytes` and `receive_json` check the type. A peer close
-or lost connection raises `WebSocketDisconnect(code)`. The `iter_*` helpers
-stop quietly when that happens.
+extension is optional and off by default, as described below). Native
+`receive()` returns a whole `str` or `bytes` message. The typed helpers
+raise `WebSocketDisconnect(code)` when the peer leaves and the `iter_*`
+helpers stop. Use `receive_asgi()` or `receive(asgi=True)` to read ASGI
+connect, receive and disconnect dictionaries on either transport.
+Externally hosted sockets return these dictionaries by default.
 
 - **Accept and deny.** Call `await websocket.accept(subprotocol=None)` to
-  complete the handshake. Calling `close()` first, raising `HTTPException`, or
-  returning without accepting denies it with `403`. The handler must accept
-  within the route timeout, otherwise the handshake gets a `504`.
+  complete the handshake. Pass `headers=` to add handshake response headers.
+  Closing or returning before acceptance on the native server gives a
+  `403`. Raise `HTTPException` to invoke a matching exception handler or
+  return the default JSON error with its status and headers. You can also
+  use `await websocket.send_denial_response(response)`. Typed sends require
+  an accepted socket and fail during a denial. Native
+  `websocket.http.response.start` and `.body` messages are buffered within
+  the response limits. HTTP/2 refuses a 2xx denial because it would open a
+  tunnel. An external host must advertise `websocket.http.response` to
+  send an HTTP denial. The native handshake deadline returns `504`.
 - **Closing.** When the handler returns, the server closes with `1000`. An
   unhandled exception closes with `1011` and is logged. Worker shutdown sends
   `1001`. The peer has 5 seconds to answer a close before the socket is
   dropped.
-- **Inputs and dependencies.** Handlers are `async def` and take a `WebSocket`
-  parameter. Read path, query, header and cookie values from it
-  (`websocket.path_params`, `websocket.query_params`, `websocket.headers`).
-  `Depends`, `State`, `Request` and `Principal` work as for HTTP routes.
-  Generator dependencies stay open for the whole session.
+- **Inputs and dependencies.** Use an `async def` handler. Inject
+  `WebSocket` for the connection. Handlers and dependencies can bind typed
+  path, query, header and cookie inputs during the handshake. Body, form and
+  file parameters are rejected. `Depends`, `State`, `Request`, `Principal`
+  and `BackgroundTasks` are available. Function-scoped generators close
+  when the handler ends. Request-scoped generators close after session tasks.
 - **Limits.** Inbound messages larger than `max_body_size` close the session
   with `1009`. Sessions count against `max_connections`, not
   `max_in_flight`: a worker runs at most `max_connections` sessions however
@@ -1229,10 +1335,23 @@ startup failure, including a limit the server rejects, is raised from `with`, an
 signal handlers, so a test run's Ctrl-C still works. One client may be shared
 between threads.
 
+Use `raise_server_exceptions=True` to re-raise unhandled Python HTTP
+exceptions in the test. The default returns the server's error response.
+`root_path` and `client=(host, port)` simulate a proxy prefix and peer.
+`auth=(username, password)` sets HTTP Basic credentials.
+Use `client.build_request(...)` and `client.send(request)` to inspect or
+amend a prepared request. `client.stream(method, url)` and
+`client.send(request, stream=True)` read the reply incrementally. Close the
+response after use. With HTTPX2 installed, `client.sse(url)` decodes events.
+An idle HTTP/1 producer can observe an early disconnect on its next write
+or timeout.
+
 `app.dependency_overrides` maps a dependency callable to its replacement, as
 in FastAPI. A replacement is compiled like any dependency, so its own
-parameters become route inputs. Overrides apply when the app next starts
-serving (a test client or `run`) and never change a running server.
+parameters become route inputs. The native server reads overrides at startup
+through the test client or `run`. An external ASGI host picks up changes on
+subsequent requests. Unchanged application dependencies retain their lifespan
+resources. Superseded override resources close after their last user finishes.
 
 `client.websocket_connect(path)` opens a WebSocket session through the same
 native server, as in Starlette:
@@ -1258,18 +1377,44 @@ whose `response` is the HTTP response, such as the `403` from closing before
 ## OpenAPI and native controls
 
 `App` serves a startup-built OpenAPI 3.1 document at `/openapi.json` by default.
-`App(docs_url="/docs")` adds a bundled API reference; all HTML/CSS/JavaScript is
-local, with no CDN dependencies. It is a readable reference, not Swagger UI or
-an interactive API client. Set `openapi_url=None` to disable the HTTP schema
-endpoint; docs require an enabled schema URL. The document can still be read
-through `app.openapi()`. Schema/docs URLs must be literal unoccupied paths.
+`App(docs_url="/docs")` adds a bundled, read-only API reference with local
+assets. To use Swagger UI there, also pass `swagger_ui_parameters={}`.
+`swagger_ui_init_oauth` and `swagger_ui_oauth2_redirect_url` configure its
+OAuth flow. `redoc_url="/redoc"` adds a ReDoc page. Both Swagger UI and ReDoc
+load browser assets from a CDN. Set `openapi_url=None` to disable the HTTP
+schema endpoint. Both docs URLs require an enabled schema URL. The document
+can still be read through `app.openapi()`. Schema/docs URLs must be literal
+unoccupied paths.
 
 Native schema/docs routes support GET/HEAD without a Python call per request.
+Set `generate_unique_id_function` on the application to enable
+[named client schemas](fastapi-parity.md#generated-clients). The built-in
+`bessemer.utils.generate_unique_id` follows FastAPI's ID format. Custom
+functions keep their operation IDs. OAuth password form schemas include
+the password format and the grant type constraint.
 Nested/recursive Pydantic refs are registered once; input/output components have
-separate names where serialization needs differ. Conflicting model definitions
-fail startup. API-key security includes the public header name, not secret
-values or environment variable names. Native health is hidden by default;
+separate names where serialization needs differ by default. Set
+`separate_input_output_schemas=False` to use a shared schema. Callbacks and
+`app.webhooks` document outbound requests without registering inbound routes.
+Conflicting model definitions fail startup. API-key security includes the
+public header name and omits secret values and environment variable names. Native health is hidden by default;
 `app.health(include_in_schema=True)` includes it.
+
+For Python endpoints, pass `App(telemetry={"tracer_provider": provider})`
+with the `otel` extra installed. The outermost app accepts explicit
+`tracer_provider`, `meter_provider` and `logger_provider` instances.
+Tracing covers HTTP and WebSocket sessions, metrics cover HTTP dispatch,
+and logs report validation failures and unhandled errors. Metrics exclude
+native-only routes and time spent delivering a stream. Set
+`operation_spans=False` to skip spans for individual operations or supply
+an `exclude` callable that takes the ASGI scope and returns true to skip a
+request. The `telemetry` option never configures exporters from the
+environment. `auto_configure=True` is rejected.
+
+`bessemer.telemetry.get_telemetry_data()` exposes request or connection
+data to local processors while Python handles the invocation. These values
+may contain secrets. The built-in instrumentation uses route templates and
+omits raw inputs and exception messages.
 
 Configure `cors`, `allowed_hosts`, `api_key`, `rate_limit`, `trusted_proxies`,
 `request_id`, `security_headers`, `access_log`, `metrics_path`,

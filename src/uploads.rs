@@ -429,6 +429,7 @@ impl SpoolWriter {
 
 #[derive(Default)]
 struct Parts {
+    limits: forms::Limits,
     current: Current,
     field_bytes: usize,
     written: usize,
@@ -447,6 +448,13 @@ impl Parts {
     ) -> Result<Option<Vec<u8>>, Error> {
         match event {
             Event::Begin(part) => {
+                let file = part.filename.is_some();
+                self.limits
+                    .counts(
+                        self.fields.len() + usize::from(!file),
+                        self.files.len() + usize::from(file),
+                    )
+                    .map_err(Error::Malformed)?;
                 self.current = if part.filename.is_some() {
                     Current::File(part, self.written)
                 } else {
@@ -455,6 +463,9 @@ impl Parts {
             }
             Event::Data(bytes) => match &mut self.current {
                 Current::Field(_, value) => {
+                    self.limits
+                        .field_size(value.len() + bytes.len())
+                        .map_err(Error::Malformed)?;
                     self.field_bytes += bytes.len();
                     if self.field_bytes > max_fields {
                         return Err(Error::FieldsTooLarge);
@@ -575,7 +586,10 @@ impl Receiver {
         memory: &ByteBudget,
         held: &mut Held,
     ) -> Result<(), Error> {
-        if let Err(error) = self.parse_frame(frame, settings.max_upload_size) {
+        if let Err(error) = self.parse_frame(
+            frame,
+            self.parts.limits.upload_limit(settings.max_upload_size),
+        ) {
             self.writer.flush(held, &settings.directory).await?;
             return Err(error);
         }
@@ -628,11 +642,13 @@ pub(crate) async fn spool(
     mut body: Body,
     boundary: &str,
     settings: &Settings,
+    limits: forms::Limits,
     max_fields: usize,
     memory_budget: &ByteBudget,
     held: &mut Held,
 ) -> Result<Spooled, Error> {
     let mut receiver = Receiver::new(boundary, settings)?;
+    receiver.parts.limits = limits;
     let mut waiting = None;
     loop {
         let incoming = next_frame(
@@ -689,6 +705,26 @@ mod tests {
     use super::*;
 
     static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+    async fn spool(
+        body: Body,
+        boundary: &str,
+        settings: &Settings,
+        max_fields: usize,
+        memory_budget: &ByteBudget,
+        held: &mut Held,
+    ) -> Result<Spooled, Error> {
+        super::spool(
+            body,
+            boundary,
+            settings,
+            forms::Limits::default(),
+            max_fields,
+            memory_budget,
+            held,
+        )
+        .await
+    }
 
     fn settings(max_upload_size: u64, disk: usize) -> Settings {
         Settings {

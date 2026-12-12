@@ -1,0 +1,14 @@
+{
+  "release": {
+    "3.14.7": {
+      "wheel": "bessemer-1.0.0-cp314-cp314-manylinux_2_28_x86_64.whl",
+      "wheel_sha256": "925155b5da898804460e13087e5178f323be32ccdd3d36aba8b18c67a905af70",
+      "native_sha256": "50c6848d70dc548c8332e6b1d23508b08a5fe61b3fb23d863e6bf6334a1fadaa"
+    },
+    "3.14.7t": {
+      "wheel": "bessemer-1.0.0-cp314-cp314t-manylinux_2_28_x86_64.whl",
+      "wheel_sha256": "a0b4609e89c66bd4c63b12f2907aff95c984e22a4ba8c37d56310c9a8e9320b1",
+      "native_sha256": "4b378270ee5ba0bd53481f8f2978824cd99e2eebb5cc989f658f31a958260359"
+    }
+  }
+}

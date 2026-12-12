@@ -33,6 +33,7 @@ Documentation = "https://github.com/CodeHalwell/bessemer/tree/main/docs"
 bessemer = "bessemer.cli:main"
 
 [project.optional-dependencies]
+asgi = ["starlette>=1.7,<2"]
 pydantic = ["pydantic>=2.10.6,<3"]
 ag-ui = ["ag-ui-protocol>=1,<2"]
 otel = ["opentelemetry-api>=1.27,<2"]

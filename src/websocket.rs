@@ -24,7 +24,7 @@ use std::{
     collections::VecDeque,
     pin::Pin,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     task::{Context, Poll, ready},
@@ -188,6 +188,8 @@ struct Shared {
     drain_waiters: Mutex<Vec<Py<PyAny>>>,
     /// Signalled when the application starts the close handshake.
     close_started: Notify,
+    /// A valid UTF-8 reason sent with the peer's close frame.
+    peer_reason: OnceLock<String>,
     /// A write failed: nothing more can be sent, but what the peer sent
     /// before it went is still read and delivered.
     write_failed: AtomicBool,
@@ -255,6 +257,7 @@ impl Shared {
             pong: Mutex::new(None),
             drain_waiters: Mutex::new(Vec::new()),
             close_started: Notify::new(),
+            peer_reason: OnceLock::new(),
             write_failed: AtomicBool::new(false),
             write_failure: Notify::new(),
         }
@@ -273,13 +276,95 @@ impl Shared {
     }
 }
 
-type AcceptedHandshake = (Option<String>, HeaderMap);
+enum HandshakeReply {
+    Accept(Option<String>, HeaderMap),
+    Deny(Response),
+}
+
+struct Handshake {
+    sender: oneshot::Sender<HandshakeReply>,
+    http2: bool,
+    max_response_size: usize,
+    budget: crate::budget::ByteBudget,
+    denial: Option<Box<Denial>>,
+}
+
+/// A denial may arrive as several ASGI body messages. Charge the bytes as
+/// they arrive, and transfer the reservation to Hyper with the final body.
+struct Denial {
+    status: StatusCode,
+    headers: HeaderMap,
+    body: Vec<u8>,
+    permit: crate::budget::BytePermit,
+}
+
+impl Denial {
+    fn finish(self) -> Response {
+        let bytes = crate::budget::ByteBudget::own_reserved(self.body, self.permit);
+        let mut response = Body::from(bytes).into_response();
+        *response.status_mut() = self.status;
+        *response.headers_mut() = self.headers;
+        response
+    }
+}
+
+fn handshake_closed() -> PyErr {
+    PyRuntimeError::new_err("WebSocket already accepted or closed")
+}
+
+fn handshake_headers(
+    headers: Option<Vec<(Vec<u8>, Vec<u8>)>>,
+    denial: bool,
+) -> PyResult<HeaderMap> {
+    let mut extra_headers = HeaderMap::new();
+    if let Some(raw_headers) = headers {
+        if raw_headers.len() > 128 {
+            return Err(PyRuntimeError::new_err("too many WebSocket headers"));
+        }
+        for (name_bytes, value_bytes) in raw_headers {
+            if name_bytes.is_empty() || name_bytes.len() > 256 || value_bytes.len() > 8192 {
+                return Err(PyRuntimeError::new_err("invalid WebSocket header"));
+            }
+            let name = header::HeaderName::from_bytes(&name_bytes)
+                .map_err(|_| PyRuntimeError::new_err("invalid WebSocket header name"))?;
+            let value = HeaderValue::from_bytes(&value_bytes)
+                .map_err(|_| PyRuntimeError::new_err("invalid WebSocket header value"))?;
+            // Response classes add Content-Length. Let Hyper calculate it
+            // from the final body, never from an application-supplied size.
+            if denial && name == header::CONTENT_LENGTH {
+                continue;
+            }
+            if matches!(
+                name.as_str(),
+                "upgrade"
+                    | "connection"
+                    | "sec-websocket-accept"
+                    | "sec-websocket-extensions"
+                    | "sec-websocket-protocol"
+                    | "sec-websocket-version"
+                    | "sec-websocket-key"
+                    | "content-length"
+                    | "transfer-encoding"
+                    | "keep-alive"
+                    | "proxy-connection"
+                    | "te"
+                    | "trailer"
+            ) {
+                return Err(PyRuntimeError::new_err(
+                    "forbidden WebSocket handshake header",
+                ));
+            }
+            extra_headers.append(name, value);
+        }
+    }
+    Ok(extra_headers)
+}
 
 /// The native side of one WebSocket, owned by the Python `WebSocket` object.
 #[pyclass(module = "bessemer._native", name = "WebSocketChannel", frozen)]
 pub(crate) struct Channel {
     shared: Arc<Shared>,
-    accept: Mutex<Option<oneshot::Sender<AcceptedHandshake>>>,
+    handshake: Mutex<Option<Handshake>>,
 }
 
 #[pymethods]
@@ -301,52 +386,89 @@ impl Channel {
         {
             return Err(PyRuntimeError::new_err("invalid WebSocket subprotocol"));
         }
-        let mut extra_headers = HeaderMap::new();
-        if let Some(raw_headers) = headers {
-            if raw_headers.len() > 128 {
-                return Err(PyRuntimeError::new_err("too many WebSocket headers"));
+        let extra_headers = handshake_headers(headers, false)?;
+        let sender = {
+            let mut pending = self.handshake.lock().unwrap();
+            if pending.as_ref().is_some_and(|state| state.denial.is_some()) {
+                return Err(PyRuntimeError::new_err("WebSocket denial already started"));
             }
-            for (name_bytes, value_bytes) in raw_headers {
-                if name_bytes.is_empty() || name_bytes.len() > 256 || value_bytes.len() > 8192 {
-                    return Err(PyRuntimeError::new_err("invalid WebSocket header"));
-                }
-                let name = header::HeaderName::from_bytes(&name_bytes)
-                    .map_err(|_| PyRuntimeError::new_err("invalid WebSocket header name"))?;
-                if matches!(
-                    name.as_str(),
-                    "upgrade"
-                        | "connection"
-                        | "sec-websocket-accept"
-                        | "sec-websocket-extensions"
-                        | "sec-websocket-protocol"
-                        | "sec-websocket-version"
-                        | "sec-websocket-key"
-                        | "content-length"
-                        | "transfer-encoding"
-                        | "keep-alive"
-                        | "te"
-                        | "trailer"
-                ) {
-                    return Err(PyRuntimeError::new_err(
-                        "forbidden WebSocket handshake header",
-                    ));
-                }
-                let value = HeaderValue::from_bytes(&value_bytes)
-                    .map_err(|_| PyRuntimeError::new_err("invalid WebSocket header value"))?;
-                extra_headers.append(name, value);
-            }
-        }
-        let sender = self
-            .accept
-            .lock()
-            .unwrap()
-            .take()
-            .ok_or_else(|| PyRuntimeError::new_err("WebSocket already accepted or closed"))?;
+            pending.take().ok_or_else(handshake_closed)?.sender
+        };
         *self.shared.deliver.lock().unwrap() = Some(deliver);
-        sender.send((subprotocol, extra_headers)).map_err(|_| {
-            self.shared.release_callbacks();
-            PyRuntimeError::new_err("WebSocket handshake was abandoned")
-        })
+        sender
+            .send(HandshakeReply::Accept(subprotocol, extra_headers))
+            .map_err(|_| {
+                self.shared.release_callbacks();
+                PyRuntimeError::new_err("WebSocket handshake was abandoned")
+            })
+    }
+
+    fn deny_start(&self, status: u16, headers: Vec<(Vec<u8>, Vec<u8>)>) -> PyResult<()> {
+        let headers = handshake_headers(Some(headers), true)?;
+        let mut pending = self.handshake.lock().unwrap();
+        let state = pending.as_mut().ok_or_else(handshake_closed)?;
+        if state.denial.is_some() {
+            return Err(PyRuntimeError::new_err("WebSocket denial already started"));
+        }
+        // A 2xx response to an HTTP/2 CONNECT opens a tunnel.
+        let status = StatusCode::from_u16(status)
+            .ok()
+            .filter(|s| (200..600).contains(&s.as_u16()) && !(state.http2 && s.is_success()))
+            .ok_or_else(|| PyRuntimeError::new_err("invalid WebSocket denial status"))?;
+        state.denial = Some(Box::new(Denial {
+            status,
+            headers,
+            body: Vec::new(),
+            permit: crate::budget::BytePermit::default(),
+        }));
+        Ok(())
+    }
+
+    fn deny_body(&self, body: &Bound<'_, PyBytes>, more: bool) -> PyResult<()> {
+        let mut pending = self.handshake.lock().unwrap();
+        let state = pending.as_mut().ok_or_else(handshake_closed)?;
+        let denial = state
+            .denial
+            .as_mut()
+            .ok_or_else(|| PyRuntimeError::new_err("WebSocket denial has not started"))?;
+        let chunk = body.as_bytes();
+        let error = if !chunk.is_empty() && matches!(denial.status.as_u16(), 204 | 205 | 304) {
+            Some((
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "WebSocket denial status forbids a body",
+            ))
+        } else if chunk.len() > state.max_response_size - denial.body.len() {
+            Some((
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "WebSocket denial exceeds max_response_size",
+            ))
+        } else if denial.permit.extend(&state.budget, chunk.len()).is_err() {
+            Some((
+                StatusCode::SERVICE_UNAVAILABLE,
+                "WebSocket denial exceeds the response byte budget",
+            ))
+        } else {
+            denial.body.extend_from_slice(chunk);
+            if more {
+                return Ok(());
+            }
+            None
+        };
+        let state = pending.take().expect("pending denial");
+        drop(pending);
+        self.shared.closed.store(true, Ordering::Release);
+        let response = match error {
+            Some((status, _)) => crate::error(status, status.canonical_reason().unwrap()),
+            None => state.denial.expect("pending denial").finish(),
+        };
+        state
+            .sender
+            .send(HandshakeReply::Deny(response))
+            .map_err(|_| PyRuntimeError::new_err("WebSocket handshake was abandoned"))?;
+        if let Some((_, message)) = error {
+            return Err(PyRuntimeError::new_err(message));
+        }
+        Ok(())
     }
 
     /// Queue a text (1) or binary (2) message. Returns true when the caller
@@ -383,7 +505,7 @@ impl Channel {
                 "invalid WebSocket close code or reason",
             ));
         }
-        if self.accept.lock().unwrap().take().is_some() {
+        if self.handshake.lock().unwrap().take().is_some() {
             // Closing before accept denies the handshake.
             return Ok(());
         }
@@ -461,7 +583,13 @@ fn deliver(shared: &Shared, batch: Vec<Inbound>) -> bool {
                 match item {
                     Inbound::Text(text) => (TEXT, PyString::new(py, &text)).into_pyobject(py),
                     Inbound::Binary(data) => (BINARY, PyBytes::new(py, &data)).into_pyobject(py),
-                    Inbound::Close(code) => (CLOSE, code).into_pyobject(py),
+                    Inbound::Close(code) => {
+                        if let Some(reason) = shared.peer_reason.get() {
+                            (CLOSE, (code, reason.as_str())).into_pyobject(py)
+                        } else {
+                            (CLOSE, code).into_pyobject(py)
+                        }
+                    }
                 }
             });
         let list = PyList::empty(py);
@@ -817,11 +945,16 @@ async fn read_loop<R: AsyncRead + Unpin>(
                     }
                     _ => {
                         let code = u16::from_be_bytes([frame.payload[0], frame.payload[1]]);
-                        if !valid_close_code(code)
-                            || std::str::from_utf8(&frame.payload[2..]).is_err()
-                        {
+                        if !valid_close_code(code) {
                             send_close(&shared, 1002);
                             break Some(1002);
+                        }
+                        let Ok(reason) = std::str::from_utf8(&frame.payload[2..]) else {
+                            send_close(&shared, 1002);
+                            break Some(1002);
+                        };
+                        if !reason.is_empty() {
+                            let _ = shared.peer_reason.set(reason.to_owned());
                         }
                         code
                     }
@@ -1158,7 +1291,7 @@ fn closing(mut response: Response, http2: bool) -> Response {
 /// Handle a WebSocket route: dispatch the Python handler, wait for it to accept
 /// or deny, then complete the upgrade.
 pub(crate) async fn handle(
-    dispatch: &Py<PyAny>,
+    state: &crate::ServerState,
     route_id: usize,
     mut request: Request,
     metadata: impl FnOnce(Python<'_>) -> PyResult<Py<PyDict>>,
@@ -1205,13 +1338,19 @@ pub(crate) async fn handle(
             py,
             Channel {
                 shared: shared.clone(),
-                accept: Mutex::new(Some(accept_sender)),
+                handshake: Mutex::new(Some(Handshake {
+                    sender: accept_sender,
+                    http2,
+                    max_response_size: state.max_response_size,
+                    budget: state.response_bytes.clone(),
+                    denial: None,
+                })),
             },
         )?;
         let arguments = PyDict::new(py);
         arguments.set_item("__bessemer_request__", metadata(py)?)?;
         arguments.set_item("__bessemer_websocket__", channel.clone_ref(py))?;
-        let future = dispatch.bind(py).call1((route_id, arguments))?;
+        let future = state.dispatch.bind(py).call1((route_id, arguments))?;
         let finished_sender = Mutex::new(Some(finished_sender));
         let callback = PyCFunction::new_closure(
             py,
@@ -1219,7 +1358,7 @@ pub(crate) async fn handle(
             None,
             move |_: &Bound<'_, PyTuple>, _: Option<&Bound<'_, PyDict>>| -> PyResult<()> {
                 // A handler that returns without accepting denies the handshake.
-                channel.get().accept.lock().unwrap().take();
+                channel.get().handshake.lock().unwrap().take();
                 if let Some(sender) = finished_sender.lock().unwrap().take() {
                     let _ = sender.send(());
                 }
@@ -1238,8 +1377,8 @@ pub(crate) async fn handle(
     };
     let mut pending = PendingHandler(Some((finished, invocation, context)), shared.clone());
     let (subprotocol, extra_headers) = match tokio::time::timeout(timeout, accept_receiver).await {
-        Ok(Ok(accepted)) => accepted,
-        Ok(Err(_)) => {
+        Ok(Ok(HandshakeReply::Accept(subprotocol, headers))) => (subprotocol, headers),
+        Ok(denied) => {
             // Denied (or returned without accepting). The handler may still be
             // running or cleaning up: keep ownership and the slot until it ends.
             let (finished, invocation, context) = pending.take();
@@ -1247,10 +1386,11 @@ pub(crate) async fn handle(
                 settle_handler(finished, invocation).await;
                 drop(context);
             });
-            return closing(
-                crate::error(StatusCode::FORBIDDEN, "WebSocket connection denied"),
-                http2,
-            );
+            let response = match denied {
+                Ok(HandshakeReply::Deny(response)) => response,
+                _ => crate::error(StatusCode::FORBIDDEN, "WebSocket connection denied"),
+            };
+            return closing(response, http2);
         }
         Err(_) => {
             // Dropping `pending` cancels the handler and keeps the connection
@@ -1306,6 +1446,72 @@ pub(crate) async fn handle(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn pending_channel(
+        budget: &crate::budget::ByteBudget,
+    ) -> (Channel, oneshot::Receiver<HandshakeReply>) {
+        let (sender, receiver) = oneshot::channel();
+        let (outbound, _messages) = mpsc::unbounded_channel();
+        let channel = Channel {
+            shared: Arc::new(Shared::new(outbound)),
+            handshake: Mutex::new(Some(Handshake {
+                sender,
+                http2: true,
+                max_response_size: 32,
+                budget: budget.clone(),
+                denial: None,
+            })),
+        };
+        (channel, receiver)
+    }
+
+    #[test]
+    fn denial_holds_its_budget_until_the_http_body_is_released() {
+        let budget = crate::budget::ByteBudget::new(32);
+        let (channel, mut receiver) = pending_channel(&budget);
+        // A successful CONNECT would establish a tunnel.
+        assert!(channel.deny_start(200, vec![]).is_err());
+        channel.deny_start(401, vec![]).unwrap();
+        Python::attach(|py| {
+            let part = PyBytes::new(py, b"abc");
+            channel.deny_body(&part, true).unwrap();
+            assert_eq!(budget.available(), 29);
+            channel.deny_body(&part, false).unwrap();
+            assert!(channel.deny_body(&part, false).is_err());
+        });
+        let HandshakeReply::Deny(response) = receiver.try_recv().unwrap() else {
+            panic!("unexpected acceptance");
+        };
+        let response = closing(response, true);
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        assert!(!response.headers().contains_key(header::CONNECTION));
+        assert_eq!(budget.available(), 26);
+        drop(response);
+        assert_eq!(budget.available(), 32);
+    }
+
+    #[test]
+    fn denial_releases_incomplete_chunks_on_abort_and_budget_exhaustion() {
+        let budget = crate::budget::ByteBudget::new(32);
+        let (first, _first_reply) = pending_channel(&budget);
+        let (second, mut second_reply) = pending_channel(&budget);
+        first.deny_start(401, vec![]).unwrap();
+        second.deny_start(403, vec![]).unwrap();
+        Python::attach(|py| {
+            let part = PyBytes::new(py, &[0; 12]);
+            first.deny_body(&part, true).unwrap();
+            second.deny_body(&part, true).unwrap();
+            assert_eq!(budget.available(), 8);
+            assert!(second.deny_body(&part, false).is_err());
+        });
+        let HandshakeReply::Deny(response) = second_reply.try_recv().unwrap() else {
+            panic!("unexpected acceptance");
+        };
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(budget.available(), 20);
+        first.close(1008, "").unwrap();
+        assert_eq!(budget.available(), 32);
+    }
 
     #[test]
     fn accept_key_matches_rfc_6455_example() {

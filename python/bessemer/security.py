@@ -14,10 +14,11 @@ from __future__ import annotations
 import base64
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from importlib.util import find_spec
 from typing import Annotated, Any, Literal
 
 from .params import Form
-from .request import Request
+from .request import HTTPConnection, Request
 from .responses import HTTPException
 
 __all__ = [
@@ -95,14 +96,20 @@ def _scopes(scopes: Mapping[str, str] | None) -> dict[str, str]:
     return dict(scopes)
 
 
-def _authorization(request: Request) -> tuple[str, str] | None:
+def get_authorization_scheme_param(
+    authorization_header_value: str | None,
+) -> tuple[str, str]:
+    scheme, _, credentials = (authorization_header_value or "").partition(" ")
+    return scheme, credentials.strip()
+
+
+def _authorization(request: HTTPConnection) -> tuple[str, str] | None:
     if len(request.headers.getlist("authorization")) > 1:
         raise HTTPException(400, "Multiple authorization headers are not allowed")
     value = request.headers.get("authorization")
     if not value:
         return None
-    scheme, _, credentials = value.strip().partition(" ")
-    credentials = credentials.strip()
+    scheme, credentials = get_authorization_scheme_param(value.strip())
     if not scheme or not credentials:
         return None
     return scheme, credentials
@@ -129,7 +136,40 @@ class SecurityBase:
             raise HTTPException(401, detail, headers={"WWW-Authenticate": challenge})
 
 
-class HTTPBearer(SecurityBase):
+class HTTPBase(SecurityBase):
+    """Extract credentials for a custom HTTP authentication scheme."""
+
+    def __init__(
+        self,
+        *,
+        scheme: str,
+        scheme_name: str | None = None,
+        description: str | None = None,
+        auto_error: bool = True,
+    ) -> None:
+        self.model = {"type": "http", "scheme": _text(scheme, "scheme", optional=False)}
+        self._setup(scheme_name, description, auto_error)
+
+    def make_authenticate_headers(self) -> dict[str, str]:
+        return {"WWW-Authenticate": self.model["scheme"].title()}
+
+    def make_not_authenticated_error(self) -> HTTPException:
+        return HTTPException(
+            401, "Not authenticated", headers=self.make_authenticate_headers()
+        )
+
+    async def __call__(
+        self, request: HTTPConnection
+    ) -> HTTPAuthorizationCredentials | None:
+        found = _authorization(request)
+        if found is not None:
+            return HTTPAuthorizationCredentials(*found)
+        if self.auto_error:
+            raise self.make_not_authenticated_error()
+        return None
+
+
+class HTTPBearer(HTTPBase):
     """``Authorization: Bearer <token>``, returned as credentials."""
 
     def __init__(
@@ -154,7 +194,7 @@ class HTTPBearer(SecurityBase):
         return HTTPAuthorizationCredentials(*found)
 
 
-class HTTPBasic(SecurityBase):
+class HTTPBasic(HTTPBase):
     """``Authorization: Basic <base64>``, decoded into a username and password."""
 
     def __init__(
@@ -189,7 +229,7 @@ class HTTPBasic(SecurityBase):
         return HTTPBasicCredentials(username, password)
 
 
-class HTTPDigest(SecurityBase):
+class HTTPDigest(HTTPBase):
     """``Authorization: Digest <credentials>``, returned as credentials."""
 
     def __init__(
@@ -362,7 +402,37 @@ class OpenIdConnect(SecurityBase):
         return value
 
 
-class _APIKey(SecurityBase):
+class APIKeyBase(SecurityBase):
+    """Common OpenAPI declaration and missing-key handling for API keys."""
+
+    def __init__(
+        self,
+        location: str,
+        name: str,
+        description: str | None,
+        scheme_name: str | None,
+        auto_error: bool,
+    ) -> None:
+        self.name = _text(name, "name", optional=False)
+        if location not in ("query", "header", "cookie"):
+            raise ValueError("API key location must be query, header or cookie")
+        self.model = {"type": "apiKey", "in": location, "name": self.name}
+        self._setup(scheme_name, description, auto_error)
+
+    def make_not_authenticated_error(self) -> HTTPException:
+        return HTTPException(
+            401, "Not authenticated", headers={"WWW-Authenticate": "APIKey"}
+        )
+
+    def check_api_key(self, api_key: str | None) -> str | None:
+        if api_key:
+            return api_key
+        if self.auto_error:
+            raise self.make_not_authenticated_error()
+        return None
+
+
+class _APIKey(APIKeyBase):
     location = ""
 
     def __init__(
@@ -373,18 +443,13 @@ class _APIKey(SecurityBase):
         description: str | None = None,
         auto_error: bool = True,
     ) -> None:
-        self.name = _text(name, "name", optional=False)
-        self.model = {"type": "apiKey", "in": self.location, "name": self.name}
-        self._setup(scheme_name, description, auto_error)
+        super().__init__(self.location, name, description, scheme_name, auto_error)
 
     def _value(self, request: Request) -> str | None:
         raise NotImplementedError
 
     async def __call__(self, request: Request) -> str | None:
-        value = self._value(request)
-        if not value:
-            return self._reject("APIKey")
-        return value
+        return self.check_api_key(self._value(request))
 
 
 class APIKeyHeader(_APIKey):
@@ -424,6 +489,20 @@ class APIKeyCookie(_APIKey):
         return request.cookies.get(self.name)
 
 
+# Keep the grant check usable without Pydantic's pattern validator.
+try:
+    _has_patterns = find_spec("pydantic_core") is not None
+except ImportError:
+    _has_patterns = False
+
+if _has_patterns:
+    _Grant = Annotated[str | None, Form(pattern="^password$")]
+    _RequiredGrant = Annotated[str, Form(pattern="^password$")]
+else:
+    _Grant = Annotated[Literal["password"] | None, Form()]
+    _RequiredGrant = Annotated[Literal["password"], Form()]
+
+
 class OAuth2PasswordRequestForm:
     """The OAuth2 password-grant form, for a token endpoint.
 
@@ -434,11 +513,13 @@ class OAuth2PasswordRequestForm:
     def __init__(
         self,
         username: Annotated[str, Form()],
-        password: Annotated[str, Form()],
-        grant_type: Annotated[Literal["password"] | None, Form()] = None,
+        password: Annotated[str, Form(json_schema_extra={"format": "password"})],
+        grant_type: _Grant = None,
         scope: Annotated[str, Form()] = "",
         client_id: Annotated[str | None, Form()] = None,
-        client_secret: Annotated[str | None, Form()] = None,
+        client_secret: Annotated[
+            str | None, Form(json_schema_extra={"format": "password"})
+        ] = None,
     ) -> None:
         self.grant_type = grant_type
         self.username = username
@@ -453,7 +534,7 @@ class OAuth2PasswordRequestFormStrict(OAuth2PasswordRequestForm):
 
     def __init__(
         self,
-        grant_type: Annotated[Literal["password"], Form()],
+        grant_type: _RequiredGrant,
         username: Annotated[str, Form()],
         password: Annotated[str, Form()],
         scope: Annotated[str, Form()] = "",
@@ -468,3 +549,45 @@ class OAuth2PasswordRequestFormStrict(OAuth2PasswordRequestForm):
             client_id=client_id,
             client_secret=client_secret,
         )
+
+
+def _register_submodules() -> None:
+    """Expose the same classes under the nested security import paths."""
+    import sys
+    from importlib.machinery import ModuleSpec
+    from importlib.util import module_from_spec
+
+    exports = {
+        "base": (SecurityBase,),
+        "api_key": (APIKeyBase, APIKeyQuery, APIKeyHeader, APIKeyCookie),
+        "http": (
+            HTTPBasicCredentials,
+            HTTPAuthorizationCredentials,
+            HTTPBase,
+            HTTPBasic,
+            HTTPBearer,
+            HTTPDigest,
+        ),
+        "oauth2": (
+            OAuth2PasswordRequestForm,
+            OAuth2PasswordRequestFormStrict,
+            OAuth2,
+            OAuth2PasswordBearer,
+            OAuth2AuthorizationCodeBearer,
+            SecurityScopes,
+        ),
+        "open_id_connect_url": (OpenIdConnect,),
+        "utils": (get_authorization_scheme_param,),
+    }
+    for name, members in exports.items():
+        fullname = f"{__name__}.{name}"
+        module = module_from_spec(ModuleSpec(fullname, loader=None))
+        module.__all__ = [member.__name__ for member in members]
+        for member in members:
+            setattr(module, member.__name__, member)
+        sys.modules[fullname] = module
+        globals()[name] = module
+
+
+__path__: list[str] = []
+_register_submodules()

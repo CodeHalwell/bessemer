@@ -7,8 +7,10 @@ import queue
 import sys
 import threading
 import unittest
-from contextlib import ExitStack, closing
+from contextlib import AsyncExitStack, ExitStack, closing
 from itertools import product
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 from bessemer import (
     App,
@@ -19,6 +21,7 @@ from bessemer import (
     StreamingResponse,
 )
 from bessemer.testclient import TestClient
+from bessemer.worker import Worker, _AfterResponse
 
 LOOPS = ("asyncio", "bessemer") if sys.platform in ("linux", "darwin") else ("asyncio",)
 
@@ -295,6 +298,52 @@ class DependencyCleanupTests(unittest.TestCase):
         for loop, lanes, add_task in product(LOOPS, (1, 2), (False, True)):
             with self.subTest(loop=loop, lanes=lanes, add_task=add_task):
                 self.assertEqual(outcome(loop, lanes, add_task), "clean exit")
+
+
+class PostResponseCleanupTests(unittest.IsolatedAsyncioTestCase):
+    async def _shutdown_during_cleanup(self, failure=None):
+        entered, release, finished = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+        async def cleanup():
+            entered.set()
+            await release.wait()
+            finished.set()
+            if failure is not None:
+                raise failure
+
+        stack = AsyncExitStack()
+        stack.push_async_callback(cleanup)
+        worker = SimpleNamespace(
+            _after_responses=set(),
+            _finish_exit=Worker._finish_exit,
+            _run_tasks=AsyncMock(),
+        )
+        handle = _AfterResponse(worker, None, (), stack, contextvars.copy_context())
+        task = handle.start(True)
+        async with asyncio.timeout(2):
+            await entered.wait()
+            # close() cancels its task before yielding to this callback.
+            asyncio.get_running_loop().call_soon(release.set)
+            await handle.close()
+        self.assertTrue(task.cancelling())
+        self.assertTrue(finished.is_set())
+        self.assertFalse(worker._after_responses)
+
+    async def test_shutdown_waits_for_cleanup_without_logging_cancellation(self):
+        with self.assertNoLogs("bessemer", "ERROR"):
+            await self._shutdown_during_cleanup()
+
+    async def test_shutdown_still_logs_exceptions_raised_by_cleanup(self):
+        for failure in (RuntimeError(), asyncio.CancelledError()):
+            with (
+                self.subTest(error=type(failure)),
+                self.assertLogs("bessemer", "ERROR") as logs,
+            ):
+                await self._shutdown_during_cleanup(failure)
+                self.assertIn(
+                    f"Unhandled {type(failure).__name__} in post-response cleanup",
+                    logs.output[0],
+                )
 
 
 if __name__ == "__main__":

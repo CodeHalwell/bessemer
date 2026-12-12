@@ -49,6 +49,14 @@ class BackgroundTask:
         self.kwargs = kwargs
         self.kind = kind
 
+    async def __call__(self) -> None:
+        if self.is_async:
+            await self.call(*self.args, **self.kwargs)
+        else:
+            from .concurrency import run_in_threadpool
+
+            await run_in_threadpool(self.call, *self.args, **self.kwargs)
+
     @property
     def func(self) -> Callable[..., Any]:
         return self.call
@@ -60,11 +68,11 @@ class BackgroundTask:
 
 def __getattr__(name: str) -> Any:
     # BackgroundTasks lives in bessemer.request, which imports this module.
-    if name == "BackgroundTasks":
+    if name in {"BackgroundTasks", "StarletteBackgroundTasks"}:
         from .request import BackgroundTasks
 
         return BackgroundTasks
     raise AttributeError(name)
 
 
-__all__ = ["BackgroundTask", "BackgroundTasks"]  # noqa: F822 -- Lazily resolved.
+__all__ = ["BackgroundTask", "BackgroundTasks", "StarletteBackgroundTasks"]  # noqa: F822 -- Lazily resolved.

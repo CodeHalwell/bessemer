@@ -8,8 +8,50 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Iterator, Mapping
+from dataclasses import dataclass
 from typing import Any
 from urllib.parse import SplitResult, parse_qsl, urlencode, urlsplit
+
+
+@dataclass
+class DefaultPlaceholder:
+    """Distinguish a default setting from an explicit input with the same value."""
+
+    value: Any
+
+    def __bool__(self) -> bool:
+        return bool(self.value)
+
+
+def Default(value: Any) -> DefaultPlaceholder:
+    return DefaultPlaceholder(value)
+
+
+class State:
+    """Expose one backing dictionary through both attributes and item access."""
+
+    def __init__(self, state: dict[str, Any] | None = None) -> None:
+        if state is not None:
+            self.__dict__ = state
+
+    @property
+    def _state(self):
+        return self.__dict__
+
+    def __getitem__(self, key: str) -> Any:
+        return self.__dict__[key]
+
+    def __setitem__(self, key: str, value: Any) -> None:
+        self.__dict__[key] = value
+
+    def __delitem__(self, key: str) -> None:
+        del self.__dict__[key]
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self.__dict__)
+
+    def __len__(self) -> int:
+        return len(self.__dict__)
 
 
 class URL(str):
@@ -66,22 +108,41 @@ class URL(str):
 
     def replace(self, **kwargs: Any) -> URL:
         """A copy with parts replaced: ``scheme``, ``netloc``, ``path``,
-        ``query``, ``fragment``, or ``hostname``/``port`` for the netloc.
+        ``query``, ``fragment``, ``username``, ``password``, ``hostname`` or ``port``.
         """
-        if "hostname" in kwargs or "port" in kwargs:
-            hostname = kwargs.pop("hostname", None) or self.hostname or ""
+        if kwargs.keys() & {"username", "password", "hostname", "port"}:
+            hostname = kwargs.pop("hostname", None)
             port = kwargs.pop("port", self.port)
-            if ":" in hostname and not hostname.startswith("["):
-                hostname = f"[{hostname}]"  # An IPv6 literal.
-            userinfo, at, _ = self.components.netloc.rpartition("@")
+            username = kwargs.pop("username", self.username)
+            password = kwargs.pop("password", self.password)
+            if hostname is None:
+                hostname = self.netloc.rpartition("@")[2]
+                if not hostname.endswith("]"):
+                    hostname = hostname.rsplit(":", 1)[0]
+            elif ":" in hostname and not hostname.startswith("["):
+                hostname = f"[{hostname}]"
             netloc = hostname if port is None else f"{hostname}:{port}"
-            kwargs["netloc"] = f"{userinfo}{at}{netloc}"
+            if username is not None:
+                userinfo = username if password is None else f"{username}:{password}"
+                netloc = f"{userinfo}@{netloc}"
+            kwargs["netloc"] = netloc
         return URL(self.components._replace(**kwargs).geturl())
+
+    def __repr__(self) -> str:
+        if self.password:
+            host = self.netloc.rpartition("@")[2]
+            return repr(str(self.replace(netloc=f"{self.username}:********@{host}")))
+        return str.__repr__(self)
 
     def include_query_params(self, **kwargs: Any) -> URL:
         params = MultiDict(parse_qsl(self.query, keep_blank_values=True))
         params.update({key: str(value) for key, value in kwargs.items()})
         return self.replace(query=urlencode(params.multi_items()))
+
+    def replace_query_params(self, **kwargs: Any) -> URL:
+        return self.replace(
+            query=urlencode([(key, str(value)) for key, value in kwargs.items()])
+        )
 
     def remove_query_params(self, keys: str | Iterable[str]) -> URL:
         removed = {keys} if isinstance(keys, str) else set(keys)
@@ -94,17 +155,16 @@ class URL(str):
 
 
 class Address(str):
-    """The client's address. Bessemer reports the peer IP; ``port`` is
-    ``None`` because the native transport does not pass it to Python.
-    """
+    """A client address with a port when the transport provides it."""
+
+    def __new__(cls, host: str, port: int | None = None):
+        address = super().__new__(cls, host)
+        address.port = port
+        return address
 
     @property
     def host(self) -> str:
         return str(self)
-
-    @property
-    def port(self) -> int | None:
-        return None
 
 
 class ImmutableMultiDict(Mapping[str, Any]):
@@ -210,6 +270,8 @@ class QueryParams(ImmutableMultiDict):
             self._dict = dict(pairs)
             return
         super().__init__(query)
+        self._list = [(str(key), str(value)) for key, value in self._list]
+        self._dict = dict(self._list)
 
     def __str__(self) -> str:
         return urlencode(self._list)
@@ -228,7 +290,7 @@ class FormData(ImmutableMultiDict):
 
 
 def __getattr__(name: str) -> Any:
-    if name == "UploadFile":
+    if name in {"UploadFile", "StarletteUploadFile"}:
         from .request import UploadFile
 
         return UploadFile
@@ -242,10 +304,14 @@ def __getattr__(name: str) -> Any:
 __all__ = [  # noqa: F822 -- UploadFile and Headers resolve lazily.
     "URL",
     "Address",
+    "Default",
+    "DefaultPlaceholder",
     "FormData",
     "Headers",
     "ImmutableMultiDict",
     "MultiDict",
     "QueryParams",
+    "StarletteUploadFile",
+    "State",
     "UploadFile",
 ]

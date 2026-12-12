@@ -46,6 +46,9 @@ impl AsRef<[u8]> for ScrapePayload {
 
 struct Cors {
     origins: HashSet<String>,
+    origin_pattern: Option<regex::Regex>,
+    private_network: bool,
+    middleware_preflight: bool,
     wildcard: bool,
     methods: HashSet<String>,
     headers: HashSet<String>,
@@ -457,6 +460,9 @@ impl Cors {
             config,
             &[
                 "origins",
+                "allow_origin_regex",
+                "allow_private_network",
+                "middleware_preflight",
                 "allow_methods",
                 "allow_headers",
                 "expose_headers",
@@ -466,6 +472,16 @@ impl Cors {
             "cors",
         )?;
         let origins = strings(config, "origins", &[])?;
+        let origin_pattern = match config.get("allow_origin_regex") {
+            None => None,
+            Some(Value::String(pattern)) if pattern.len() <= 2048 => Some(
+                regex::RegexBuilder::new(&format!(r"\A(?:{pattern})\z"))
+                    .size_limit(2 << 20)
+                    .build()
+                    .map_err(|_| "invalid CORS origin regular expression")?,
+            ),
+            _ => return Err("allow_origin_regex must be a string of at most 2048 bytes".into()),
+        };
         if origins.len() > 1024
             || origins
                 .iter()
@@ -479,7 +495,9 @@ impl Cors {
             return Err("wildcard cors origins must be used alone and without credentials".into());
         }
         let methods = strings(config, "allow_methods", &["GET"])?;
-        let valid = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"];
+        let valid = [
+            "GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "QUERY",
+        ];
         let methods: HashSet<String> = if methods == ["*"] {
             valid.iter().map(|value| (*value).to_owned()).collect()
         } else {
@@ -539,6 +557,9 @@ impl Cors {
         };
         Ok(Self {
             origins: origins.into_iter().collect(),
+            origin_pattern,
+            private_network: boolean(config, "allow_private_network", false)?,
+            middleware_preflight: boolean(config, "middleware_preflight", false)?,
             wildcard,
             methods,
             headers,
@@ -551,12 +572,16 @@ impl Cors {
 
     /// The `Access-Control-Allow-Origin` value for a request's `Origin`. An
     /// allowlist holds only serialized origins (checked at startup), so an
-    /// exact match is one: only the wildcard needs the origin parsed.
+    /// exact match needs no additional parsing.
     fn origin(&self, origin: &str) -> Option<HeaderValue> {
         if self.wildcard {
             return serialized_origin(origin).then(|| HeaderValue::from_static("*"));
         }
-        if !self.origins.contains(origin) {
+        if !self.origins.contains(origin)
+            && !self.origin_pattern.as_ref().is_some_and(|pattern| {
+                origin.len() <= 2048 && serialized_origin(origin) && pattern.is_match(origin)
+            })
+        {
             return None;
         }
         HeaderValue::from_str(origin).ok()
@@ -594,7 +619,23 @@ impl Cors {
         requested.dedup();
         let mut methods: Vec<_> = self.methods.iter().map(String::as_str).collect();
         methods.sort();
-        let mut response = StatusCode::NO_CONTENT.into_response();
+        let mut response = if self.middleware_preflight {
+            "OK".into_response()
+        } else {
+            StatusCode::NO_CONTENT.into_response()
+        };
+        if headers.contains_key("access-control-request-private-network") {
+            if !self.private_network {
+                return reject(
+                    StatusCode::BAD_REQUEST,
+                    "Private network access is not allowed",
+                );
+            }
+            response.headers_mut().insert(
+                "access-control-allow-private-network",
+                HeaderValue::from_static("true"),
+            );
+        }
         response.headers_mut().insert(
             header::ACCESS_CONTROL_ALLOW_METHODS,
             HeaderValue::from_str(&methods.join(", ")).unwrap(),
@@ -1043,7 +1084,7 @@ impl Controls {
                 .ok()
                 .flatten()
                 .and_then(|origin| origin.to_str().ok())
-                .is_some_and(|origin| cors.origin(origin).is_some())
+                .is_some_and(|origin| cors.origins.contains(origin))
     }
 
     pub fn from_json(value: &Value) -> Result<Self, String> {
@@ -1666,6 +1707,12 @@ impl Controls {
             if context.preflight {
                 append_vary(response.headers_mut(), "Access-Control-Request-Method");
                 append_vary(response.headers_mut(), "Access-Control-Request-Headers");
+                if cors.private_network {
+                    append_vary(
+                        response.headers_mut(),
+                        "Access-Control-Request-Private-Network",
+                    );
+                }
             }
         }
         let route = if context.metrics_request {

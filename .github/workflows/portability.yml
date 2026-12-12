@@ -69,7 +69,15 @@ jobs:
           python -m venv target/venv
           target/venv/Scripts/python -m pip install --disable-pip-version-check target/wheels/*.whl 'pydantic>=2.10.6,<3'
           target/venv/Scripts/python -c "import sys; assert sys.executable != sys._base_executable, sys.executable"
-          target/venv/Scripts/python -m unittest discover -v -s tests/python -p 'test_supervisor_windows.py'
+          # unittest alone exits successfully when discovery finds no tests or skips them all.
+          target/venv/Scripts/python - <<'PY'
+          import unittest
+
+          suite = unittest.defaultTestLoader.discover("tests/python", pattern="test_supervisor_windows.py")
+          result = unittest.TextTestRunner(verbosity=2).run(suite)
+          if not result.wasSuccessful() or result.testsRun < 4 or result.skipped or result.expectedFailures:
+              raise SystemExit("All four Windows supervisor tests must run and pass.")
+          PY
       - name: Python test suite
         env:
           BESSEMER_REQUIRE_NATIVE: "1"

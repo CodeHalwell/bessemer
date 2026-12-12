@@ -21,7 +21,7 @@ from contextlib import (
 )
 from itertools import islice
 from types import AsyncGeneratorType, SimpleNamespace
-from typing import Any, Self
+from typing import Any, ClassVar, Self
 
 from . import otel
 from ._asgi import _Body as _ASGIBody
@@ -31,12 +31,15 @@ from ._threads import ContextThreadPoolExecutor, SyncPool
 from .application import App, HTTPException, _positive_float
 from .auth import Principal
 from .config import resolve_event_loop, validate_choice, validate_loops
-from .dependencies import DependencyResolver
+from .dependencies import DependencyResolver, DependencyStack
+from .exceptions import WebSocketRequestValidationError
 from .request import (
     BackgroundTasks,
     Request,
     RequestValidationError,
     ResponseValidationError,
+    State,
+    ValidationException,
     current_request,
 )
 from .responses import (
@@ -49,7 +52,13 @@ from .responses import (
     jsonable,
     validate_status,
 )
-from .websockets import WebSocket, WebSocketDisconnect, WebSocketException
+from .websockets import (
+    WebSocket,
+    WebSocketDisconnect,
+    WebSocketException,
+    _handshake_inputs,
+    _WebSocketResolver,
+)
 
 try:
     from ._native import (
@@ -141,7 +150,7 @@ class _InvocationControl:
             self._watching_disconnect = True
             if self._disconnected:
                 return None
-            if self._disconnect_waiter is None:
+            if self._disconnect_waiter is None or self._disconnect_waiter.cancelled():
                 self._disconnect_waiter = self._loop.create_future()
             return self._disconnect_waiter
 
@@ -297,6 +306,49 @@ _DIRECT_CAUSE = "The above exception was the direct cause of the following excep
 _DURING_HANDLING = "During handling of the above exception, another exception occurred:"
 
 
+class _DependencySteps:
+    sources: ClassVar = {
+        "input": _FROM_INPUT,
+        "request": _FROM_REQUEST,
+        "background_tasks": _FROM_BACKGROUND,
+        "state": _FROM_STATE,
+    }
+
+    def __init__(self, dependencies):
+        self.dependencies = dependencies
+        self.steps = []
+        self.cached = {}
+        self.resolving = set()
+
+    def argument(self, binding):
+        if binding.kind == "dependency":
+            return (binding.name, _FROM_STEP, self.step(binding))
+        return (binding.name, self.sources[binding.kind], binding.key)
+
+    def step(self, binding):
+        identifier = binding.dependency
+        dependency = self.dependencies[identifier]
+        if binding.concurrency is not None or (
+            binding.scope == "request"
+            and dependency.kind in {"generator", "async_generator"}
+        ):
+            raise LookupError("scoped or limited dependencies use their resolver")
+        key = dependency.request_key
+        if binding.use_cache and key in self.cached:
+            for child in dependency.refresh:
+                self.step(child)
+            return self.cached[key]
+        if identifier in self.resolving:
+            raise LookupError("cycle")
+        self.resolving.add(identifier)
+        arguments = tuple(self.argument(item) for item in dependency.bindings)
+        self.resolving.remove(identifier)
+        self.steps.append((dependency, arguments))
+        index = len(self.steps) - 1
+        self.cached.setdefault(key, index)
+        return index
+
+
 def _class_name(kind: type) -> str:
     module = kind.__module__
     if module in ("builtins", "__main__"):
@@ -362,6 +414,12 @@ def _trace_chain(lines, error, indent, budget, seen) -> None:
             lines.extend(("", indent + link, ""))
 
 
+def _testclient_error(request, error):
+    exchange = getattr(request, "__dict__", {}).get("_testclient_exchange")
+    if exchange is not None and not exchange.closed:
+        exchange.error = error
+
+
 def _log_unhandled(message: str, error: BaseException, *arguments) -> None:
     """Log an error nothing handled: ``message``, whose first argument is the
     error's class name, followed by where it was raised (see ``_trace``).
@@ -370,6 +428,20 @@ def _log_unhandled(message: str, error: BaseException, *arguments) -> None:
     exception's message from it.
     """
     _LOG.error(message + "\n%s", type(error).__name__, *arguments, _trace(error))
+
+
+def _validation_context(error, route, root_path, method=None):
+    if error.endpoint_ctx is not None:
+        return
+    method = method or route.declaration["method"]
+    context = {"path": f"{method} {root_path}{route.declaration['path']}"}
+    handler = route.handler
+    if inspect.isfunction(handler) or inspect.ismethod(handler):
+        code = handler.__code__
+        context.update(
+            function=handler.__name__, file=code.co_filename, line=code.co_firstlineno
+        )
+    error._set_context(context)
 
 
 def _specific_handler(handlers, error):
@@ -390,10 +462,13 @@ def _specific_handler(handlers, error):
         if plan is not None:
             return plan
         last = HTTPException
+    elif isinstance(error, WebSocketRequestValidationError):
+        # FastAPI's HTTP validation handler does not intercept socket errors.
+        last = WebSocketRequestValidationError
     elif isinstance(error, RequestValidationError):
         last = RequestValidationError
-    elif isinstance(error, ResponseValidationError):
-        last = ResponseValidationError
+    elif isinstance(error, ValidationException):
+        last = ValidationException
     for error_type in type(error).__mro__:
         if error_type is Exception:
             break
@@ -528,7 +603,11 @@ class _ResponseStream:
         self._loop = asyncio.get_running_loop()
         self._request = request
         self._closing = False
+        from ._streaming import Heartbeat
+
         content = response.body_iterator
+        if isinstance(content, Heartbeat):
+            content.call_sync = worker._call_sync
         self._async = hasattr(content, "__aiter__")
         self._iterator = content.__aiter__() if self._async else content
         self._asgi_length = (
@@ -739,6 +818,7 @@ class _ResponseStream:
         except asyncio.CancelledError as cancelled:
             error = cancelled
         except BaseException as failure:  # noqa: BLE001 -- Report failure to the transport.
+            _testclient_error(self._request, failure)
             _log_unhandled("Unhandled %s in a streaming response", failure)
             error = failure
             self._error = failure
@@ -965,6 +1045,7 @@ class _ResponseStream:
         except asyncio.CancelledError:
             raise
         except BaseException as error:  # noqa: BLE001 -- A stream must not terminate the shared loop.
+            _testclient_error(self._request, error)
             _log_unhandled("Unhandled %s in a streaming response", error)
             self._error = error
         self._ended = True
@@ -1173,8 +1254,13 @@ class _AfterResponse:
                 _log_unhandled("Unhandled %s after a response", failure)
         finally:
             try:
+                # Shutdown can cancel this waiter while the exit stack runs.
+                # Only a failure raised by the finalizer belongs in the log.
                 await self._worker._finish_exit(
-                    self._stack, error, context=self._stack_context
+                    self._stack,
+                    error,
+                    context=self._stack_context,
+                    propagate_cancel=False,
                 )
             except BaseException as failure:  # noqa: BLE001 -- cleanup must finish
                 _log_unhandled("Unhandled %s in post-response cleanup", failure)
@@ -1240,7 +1326,7 @@ def _sync_work(compiled, apps) -> str | None:
         if plan is not None and plan.kind in ("sync", "generator"):
             return f"sync handler {where}"
         for dependency in route.dependencies:
-            if dependency.scope == "request" and dependency.kind in (
+            if dependency.scope != "app" and dependency.kind in (
                 "sync",
                 "generator",
             ):
@@ -1483,6 +1569,9 @@ class Worker:
         loops: int = 1,
         event_loop: str = "auto",
         io_backend: str = "epoll",
+        _testclient=None,
+        _host_loop=None,
+        _host_owner=None,
     ) -> None:
         validate_loops(loops)
         requested_loop = event_loop
@@ -1491,6 +1580,8 @@ class Worker:
         new_loop = _loop_factory(event_loop)
         app.build()
         self.app = app
+        self._telemetry = getattr(app, "_telemetry", None)
+        self._testclient = _testclient
         self._sync_submitters = {}
         # The routes this worker serves. A later rebuild (for example after
         # dependency_overrides change) never alters a running worker.
@@ -1540,6 +1631,7 @@ class Worker:
             else None
             for route, direct in zip(app._compiled, self._direct_bindings, strict=True)
         ]
+        self._configure_telemetry()
         # Plain Pydantic models compiled for the native fast path. Request
         # bodies of these models are built natively when they already have
         # their fields' exact types; responses returning exactly the declared
@@ -1576,12 +1668,21 @@ class Worker:
                         self._response_plans[id(route)] = plan
         # HTTP middleware per route, outermost first: the last registered wraps
         # the rest, and a mounted app's middleware runs inside this app's.
-        outer = tuple(reversed(getattr(app, "_http_middleware", ())))
+        outer = (
+            ()
+            if _host_loop is not None
+            else tuple(reversed(getattr(app, "_http_middleware", ())))
+        )
         self._route_middleware = [
             outer + getattr(route, "middleware", ()) for route in app._compiled
         ]
         # The App each route belongs to: a mounted app for its routes.
         self._owners = [getattr(route, "app", None) or app for route in app._compiled]
+        self._handshake_inputs = {
+            id(route): _handshake_inputs(route)
+            for route in self._compiled
+            if route.declaration.get("kind") == "websocket"
+        }
         self._websocket_affinity = [
             self._websocket_needs_main(route, owner)
             for route, owner in zip(self._compiled, self._owners, strict=True)
@@ -1597,7 +1698,7 @@ class Worker:
         # Standard ASGI middleware wraps every Python HTTP route; without it
         # nothing below changes and no route takes the ASGI path.
         self._asgi_app = None
-        if getattr(app, "_asgi_middleware", None):
+        if _host_loop is None and getattr(app, "_asgi_middleware", None):
             from ._asgi import InnerApp, build_stack
 
             self._asgi_app = build_stack(app, InnerApp(self))
@@ -1670,14 +1771,8 @@ class Worker:
             os.set_blocking(heartbeat_fd, False)
         self._heartbeat_fd = heartbeat_fd
         self._heartbeat_task: asyncio.Task | None = None
-        self._executor = _sync_executor(sync_workers, implicit_sync)
-        # All handler threads may be waiting to acquire resources held by
-        # earlier requests. Their generator exits must be able to run without
-        # a free handler thread. Cleanup threads start on demand.
-        self._cleanup_executor = ContextThreadPoolExecutor(
-            max_workers=min(sync_workers, 8), thread_name_prefix="bessemer-cleanup"
-        )
-        self._loop = new_loop()
+        self._configure_executors(sync_workers, implicit_sync, _host_owner)
+        self._loop = new_loop() if _host_loop is None else _host_loop
         # With the Rust loop and a single lane, the HTTP server can run on the
         # loop's own thread in the loop's embedded Tokio runtime: no hand-off
         # between threads per request (see _connection_layout for when). The
@@ -1720,6 +1815,33 @@ class Worker:
         self._thread = threading.Thread(
             target=self._run, name="bessemer-asyncio", daemon=True
         )
+
+    def _configure_executors(self, sync_workers, implicit_sync, owner):
+        # Recompiled hosted routes use the lifespan's pools, including when
+        # an older dependency graph is still draining on another request.
+        if owner is not None:
+            self._executor = owner._executor
+            self._cleanup_executor = owner._cleanup_executor
+            return
+        self._executor = _sync_executor(sync_workers, implicit_sync)
+        # All handler threads may be waiting to acquire resources held by
+        # earlier requests. Their generator exits must be able to run without
+        # a free handler thread. Cleanup threads start on demand.
+        self._cleanup_executor = ContextThreadPoolExecutor(
+            max_workers=min(sync_workers, 8), thread_name_prefix="bessemer-cleanup"
+        )
+
+    def _configure_telemetry(self) -> None:
+        """Route observed calls through the instrumented dependency resolver."""
+        if self._telemetry is None:
+            return
+        self._invoke = self._observed_invoke
+        self._lean_plans = [None] * len(self._compiled)
+        self._flat_plans.clear()
+        self._execute_plan = self._telemetry.wrap_plan(self._execute_plan)
+        if self._telemetry.operations:
+            self._plain_response = self._telemetry.wrap_response(self._plain_response)
+            self._run_tasks = self._telemetry.wrap_tasks(self._run_tasks)
 
     def _layout_line(self) -> str:
         """The start-up line naming the worker's loop and connection layout."""
@@ -1972,7 +2094,7 @@ class Worker:
 
     @staticmethod
     def _state_needs_main(state):
-        return type(state) is not SimpleNamespace or bool(state.__dict__)
+        return type(state) not in (State, SimpleNamespace) or bool(state.__dict__)
 
     @classmethod
     def _callable_watches_disconnect(cls, target) -> bool:
@@ -2287,57 +2409,28 @@ class Worker:
         ``_FROM_REQUEST``, ``_FROM_BACKGROUND``, ``_FROM_STATE`` or
         ``_FROM_STEP`` (value: the step's index). Steps are in the order the
         resolver calls them, depth first through each callable's bindings,
-        with ``before`` dependencies first; a cached dependency is one step
-        however often it is used, an uncached one a step per use.
+        with ``before`` dependencies first. Fresh children still run when
+        the parent reuses its first result.
         """
         plan = getattr(route, "plan", None)
         dependencies = getattr(route, "dependencies", ())
         if plan is None or not dependencies:
             return None
-        if any(dependency.scope != "request" for dependency in dependencies):
+        if any(
+            dependency.scope not in {"default", "request"}
+            for dependency in dependencies
+        ):
             return None
-        steps = []
-        cached = {}
-        resolving = set()
-        sources = {
-            "input": _FROM_INPUT,
-            "request": _FROM_REQUEST,
-            "background_tasks": _FROM_BACKGROUND,
-            "state": _FROM_STATE,
-        }
-
-        def argument(binding):
-            if binding.kind == "dependency":
-                return (binding.name, _FROM_STEP, step(binding))
-            source = sources.get(binding.kind)
-            if source is None:
-                raise LookupError(binding.kind)
-            return (binding.name, source, binding.key)
-
-        def step(binding):
-            identifier = binding.dependency
-            if binding.use_cache and identifier in cached:
-                return cached[identifier]
-            if identifier in resolving:
-                raise LookupError("cycle")
-            resolving.add(identifier)
-            dependency = dependencies[identifier]
-            arguments = tuple(argument(item) for item in dependency.bindings)
-            resolving.discard(identifier)
-            steps.append((dependency, arguments))
-            if binding.use_cache:
-                cached[identifier] = len(steps) - 1
-            return len(steps) - 1
-
+        graph = _DependencySteps(dependencies)
         try:
             for binding in getattr(route, "before", ()):
                 if binding.kind != "dependency":
                     return None
-                step(binding)
-            handler = tuple(argument(binding) for binding in plan.bindings)
+                graph.step(binding)
+            handler = tuple(graph.argument(binding) for binding in plan.bindings)
         except LookupError:
             return None
-        return tuple(steps), handler
+        return tuple(graph.steps), handler
 
     @staticmethod
     def _flat_arguments(arguments, spec, values, request, background, state):
@@ -2399,6 +2492,14 @@ class Worker:
             (binding.name, binding.kind, binding.key) for binding in plan.bindings
         )
 
+    @staticmethod
+    def _input_location(name, parameter):
+        """A whole-body adapter reports locations relative to the JSON root."""
+        if parameter.get("body_adapter"):
+            return ["body"]
+        source = parameter["source"]
+        return [_LOCATIONS.get(source, source), parameter.get("alias", name)]
+
     def _validate_arguments(
         self, route, arguments: dict[str, Any], parameters=None
     ) -> dict[str, Any]:
@@ -2427,9 +2528,13 @@ class Worker:
                 if name in arguments and arguments[name] is None:
                     try:
                         values[name] = validate(None)
-                    except ValueError as error:
+                    except (ValueError, TypeError) as error:
                         # The same location and message as a non-null value.
-                        if name in route.body_models or name in route.body_containers:
+                        if (
+                            name in route.body_models
+                            or name in route.body_containers
+                            or parameters[name].get("body_adapter")
+                        ):
                             location, message = ["body"], "Invalid request body"
                         else:
                             parameter = parameters[name]
@@ -2453,10 +2558,7 @@ class Worker:
             try:
                 values[name] = validate(values[name])
             except (ValueError, TypeError) as error:
-                location = [
-                    _LOCATIONS.get(parameter["source"], parameter["source"]),
-                    parameter.get("alias", name),
-                ]
+                location = self._input_location(name, parameter)
                 raise RequestValidationError(
                     self._details(error, location, "Invalid request input"),
                     body=values.get(name) if parameter["source"] == "body" else None,
@@ -2729,6 +2831,7 @@ class Worker:
         *,
         context=None,
         inline=None,
+        propagate_cancel: bool = True,
     ):
         # These stacks are framework-owned. The private callback deque is part
         # of our qualified CPython 3.12/3.13 compatibility surface; nonempty
@@ -2772,14 +2875,23 @@ class Worker:
         succeeded, suppressed = cleanup.result()
         if not succeeded:
             raise suppressed
-        if cancellation is not None:
+        if cancellation is not None and propagate_cancel:
             raise cancellation
         return suppressed
 
     def _resolver(
-        self, route, arguments, request, background, stack, future, principal=None
+        self,
+        route,
+        arguments,
+        request,
+        background,
+        stack,
+        future,
+        principal=None,
+        *,
+        resolver_type=DependencyResolver,
     ):
-        return DependencyResolver(
+        return resolver_type(
             route,
             arguments,
             state=(getattr(route, "app", None) or self.app).state,
@@ -2804,6 +2916,53 @@ class Worker:
                 if plan.scope == "app":
                     await resolver.resolve(plan.id)
 
+    @staticmethod
+    def _simple_arguments(simple, arguments, request, background):
+        values = {}
+        for name, kind, key in simple:
+            if kind == "input":
+                values[name] = arguments[key]
+            elif kind == "request":
+                values[name] = request
+            else:
+                values[name] = background
+        return values
+
+    async def _route_result(
+        self, route, arguments, request, background, stack, future, direct, principal
+    ):
+        plan = getattr(route, "plan", None)
+        if plan is None:
+            plan = SimpleNamespace(
+                call=route.handler,
+                kind="async" if inspect.iscoroutinefunction(route.handler) else "sync",
+            )
+            return await self._execute_plan(plan, arguments, stack, future)
+        if direct is not None:
+            values = {name: arguments[key] for name, key in direct}
+        elif (flat := self._flat_plans.get(id(route))) is not None:
+            return await self._run_flat(
+                route, flat, arguments, request, background, stack, future
+            )
+        elif (simple := self._simple_bindings.get(id(route))) is not None:
+            values = self._simple_arguments(simple, arguments, request, background)
+        else:
+            resolver = self._resolver(
+                route, arguments, request, background, stack, future, principal
+            )
+            for binding in getattr(route, "before", ()):
+                await resolver.binding(binding)
+            values = await resolver.arguments_for(plan)
+        return await self._execute_plan(plan, values, stack, future)
+
+    async def _finish_function(self, stack, context, inline, result):
+        try:
+            await self._finish_exit(stack, None, context=context, inline=inline)
+        except BaseException:
+            if isinstance(result, StreamingResponse):
+                await _close_iterator(self, result.body_iterator)
+            raise
+
     async def _execute_route(
         self,
         route,
@@ -2820,48 +2979,11 @@ class Worker:
         # route in their own timeouts or tasks.
         inline = future if inline_cleanup else None
         context = future._context if inline_cleanup else self._response_context(future)
-        stack = AsyncExitStack()
+        stack = DependencyStack()
         try:
-            plan = getattr(route, "plan", None)
-            if plan is not None and direct is not None:
-                result = await self._execute_plan(
-                    plan, {name: arguments[key] for name, key in direct}, stack, future
-                )
-            elif plan is None:
-                # Compatibility for applications compiled before callable plans
-                # were introduced. New applications classify callables at build.
-                from types import SimpleNamespace
-
-                plan = SimpleNamespace(
-                    call=route.handler,
-                    kind="async"
-                    if inspect.iscoroutinefunction(route.handler)
-                    else "sync",
-                )
-                result = await self._execute_plan(plan, arguments, stack, future)
-            elif (flat := self._flat_plans.get(id(route))) is not None:
-                result = await self._run_flat(
-                    route, flat, arguments, request, background, stack, future
-                )
-            elif (simple := self._simple_bindings.get(id(route))) is not None:
-                values = {}
-                for name, kind, key in simple:
-                    if kind == "input":
-                        values[name] = arguments[key]
-                    elif kind == "request":
-                        values[name] = request
-                    else:
-                        values[name] = background
-                result = await self._execute_plan(plan, values, stack, future)
-            else:
-                resolver = self._resolver(
-                    route, arguments, request, background, stack, future, principal
-                )
-                for binding in getattr(route, "before", ()):
-                    await resolver.binding(binding)
-                result = await self._execute_plan(
-                    plan, await resolver.arguments_for(plan), stack, future
-                )
+            result = await self._route_result(
+                route, arguments, request, background, stack, future, direct, principal
+            )
             # A response may carry the request's own injected BackgroundTasks;
             # merge only other collections so no task runs twice.
             if (
@@ -2870,25 +2992,21 @@ class Worker:
                 and result.background is not background
             ):
                 background._tasks.extend(background_tasks(result))
-            if isinstance(result, StreamingResponse):
+            streaming = isinstance(result, StreamingResponse)
+            if not streaming:
+                response = self._plain_response(route, result)
+            if stack.function is not None:
+                await self._finish_function(stack.function, context, inline, result)
+            if streaming:
                 return await self._stream_response(
                     result, request, future, stack, background
                 )
-            response = self._plain_response(route, result)
             if self._defer_tasks(future, request, background._tasks, stack):
                 return response
-            for task in background._tasks:
-                future._raise_if_cancel_requested()
-                if task.kind == "async":
-                    await task.call(*task.args, **task.kwargs)
-                else:
-                    result = await self._call_sync(
-                        task.call, task.args, task.kwargs, future
-                    )
-                    await self._await_result(result, future)
+            await self._run_tasks(background._tasks, future)
         except BaseException as error:
             suppressed = await self._finish_exit(
-                stack, error, context=context, inline=inline
+                stack.unwind(), error, context=context, inline=inline
             )
             if suppressed:
                 raise RuntimeError(
@@ -2908,7 +3026,9 @@ class Worker:
         return task.get_context() if task is not None else future._context
 
     def _defer_tasks(self, future, request, tasks, stack=None, stream=None):
-        if not tasks or isinstance(future, _InvocationFuture):
+        if isinstance(future, _InvocationFuture) or (
+            not tasks and not getattr(stack, "after_response", False)
+        ):
             return False
         handle = _AfterResponse(
             self,
@@ -3038,14 +3158,14 @@ class Worker:
                 try:
                     if options is None:
                         result = adapter.dump_python(
-                            adapter.validate_python(result),
+                            adapter.validate_python(result, from_attributes=True),
                             mode="json",
                             by_alias=True,
                             warnings="error",
                         )
                     else:
                         result = adapter.dump_python(
-                            adapter.validate_python(result),
+                            adapter.validate_python(result, from_attributes=True),
                             mode="json",
                             warnings="error",
                             **options,
@@ -3068,6 +3188,28 @@ class Worker:
             if encoded is not None:
                 return (status, encoded, (), "json_bytes")
         return (status, jsonable(result, max_bytes=self.max_response_size))
+
+    async def _observed_invoke(self, route_id, arguments, future, request=None):
+        route = self._compiled[route_id]
+        if request is not None or route.declaration["kind"] != "python":
+            return await Worker._invoke(self, route_id, arguments, future, request)
+        request, token = self._routed_request(route_id, arguments)
+        try:
+            arguments = {**arguments, "__bessemer_request__": request}
+            arguments.pop("__bessemer_trace__", None)
+            path = self.app.root_path + route.declaration["path"]
+            with self._telemetry.observe(request, path) as observation:
+                if observation is not None:
+                    for field in route.declaration["parameters"]:
+                        if field["source"] == "body":
+                            observation.data.body = arguments.get(field["name"])
+                            break
+                result = await Worker._invoke(self, route_id, arguments, future)
+                if observation is not None:
+                    observation.status = result[0]
+                return result
+        finally:
+            otel.detach(token)
 
     async def _invoke(
         self,
@@ -3131,7 +3273,7 @@ class Worker:
             # The middleware chain already attached the request's trace.
             trace = None
         elif metadata:
-            request = Request(metadata, app=self._owners[route_id])
+            request = self._http_request(route_id, metadata)
             if self._watches_disconnect[route_id]:
                 request._invocation = future
                 future._watch_disconnect()
@@ -3200,6 +3342,16 @@ class Worker:
             current_request.reset(token)
             otel.detach(trace_token)
 
+    def _record_validation(self, route, error, method=None):
+        if isinstance(error, ValidationException):
+            _validation_context(
+                error, route, getattr(self.app, "root_path", ""), method
+            )
+            if self._telemetry is not None and isinstance(
+                error, RequestValidationError
+            ):
+                self._telemetry.error(error, validation=True)
+
     async def _invocation_failed(self, route, request, error, future, propagate=False):
         """Answer a route's exception (never a cancellation) while its
         request is still current.
@@ -3213,6 +3365,7 @@ class Worker:
         to see as an exception, as in Starlette; the chain's own outermost
         boundary answers it if no middleware does.
         """
+        self._record_validation(route, error)
         handlers = self._handlers(request)
         if handlers:
             plan = _specific_handler(handlers, error)
@@ -3258,6 +3411,9 @@ class Worker:
         or for status 500, Starlette's ``ServerErrorMiddleware`` handler) or
         by the built-in 500.
         """
+        _testclient_error(request, error)
+        if self._telemetry is not None:
+            self._telemetry.error(error)
         _log_unhandled(
             origin, error, route.declaration["method"], route.declaration["path"]
         )
@@ -3270,12 +3426,20 @@ class Worker:
                 return await self._run_handler(plan, request, error, future)
         return 500, {"detail": "Internal Server Error"}
 
+    def _http_request(self, route_id, metadata):
+        if isinstance(metadata, Request):
+            return metadata
+        request = Request(metadata, app=self._owners[route_id])
+        if self._testclient is not None:
+            self._testclient.bind(request)
+        return request
+
     def _routed_request(self, route_id, arguments, future=None):
         """The request of a call that enters a middleware chain, with its
         trace attached; returns the request and the trace token."""
         metadata = arguments.get("__bessemer_request__")
         if metadata:
-            request = Request(metadata, app=self._owners[route_id])
+            request = self._http_request(route_id, metadata)
         else:
             method, path = self._route_identity[route_id]
             request = Request._bare(method, path, self._owners[route_id])
@@ -3545,72 +3709,151 @@ class Worker:
             )
         return cancelled
 
+    @staticmethod
+    async def _close_socket(websocket, code, reason=""):
+        from .websockets import WebSocketState
+
+        if websocket.application_state in (
+            WebSocketState.CONNECTING,
+            WebSocketState.CONNECTED,
+        ):
+            await websocket.close(code, reason)
+
+    async def _deny_socket(self, websocket, response):
+        from .websockets import WebSocketState
+
+        if (
+            websocket.application_state != WebSocketState.CONNECTING
+            or websocket._asgi is not None
+            and "websocket.http.response" not in websocket.scope.get("extensions", {})
+        ):
+            await self._close_socket(websocket, 1008)
+        else:
+            await websocket.send_denial_response(response)
+
+    async def _default_socket_error(self, route, websocket, error):
+        if isinstance(error, HTTPException):
+            from .responses import JSONResponse
+
+            response = JSONResponse(
+                {"detail": error.detail},
+                status_code=error.status_code,
+                headers=error.headers.raw,
+            )
+            await self._deny_socket(websocket, response)
+        elif isinstance(error, WebSocketException):
+            await self._close_socket(websocket, error.code, error.reason)
+        elif isinstance(error, WebSocketRequestValidationError):
+            await self._close_socket(websocket, 1008)
+        elif not isinstance(error, WebSocketDisconnect):
+            if self._telemetry is not None:
+                self._telemetry.error(error)
+            _log_unhandled(
+                "Unhandled %s in WebSocket %s", error, route.declaration["path"]
+            )
+            await self._close_socket(websocket, 1011)
+
+    async def _websocket_error(self, route, websocket, error, future):
+        handlers = self._handlers(websocket)
+        plan = _specific_handler(handlers, error) if handlers else None
+        try:
+            if plan is None:
+                return await self._default_socket_error(route, websocket, error)
+            if plan.kind == "async":
+                response = await plan.call(websocket, error)
+            else:
+                result = await self._call_sync(
+                    plan.call, (websocket, error), {}, future
+                )
+                response = await self._await_result(result, future)
+            if response is not None:
+                await self._deny_socket(websocket, response)
+        except asyncio.CancelledError:
+            raise
+        except BaseException as failure:  # noqa: BLE001 -- Do not terminate the worker loop.
+            _log_unhandled("Unhandled %s in WebSocket exception handler", failure)
+            await self._close_socket(websocket, 1011)
+
+    async def _websocket_arguments(self, route, resolver, websocket):
+        try:
+            return await resolver.handshake(
+                websocket, self._handshake_inputs[id(route)]
+            )
+        except RequestValidationError as error:
+            raise WebSocketRequestValidationError(error.errors()) from error
+
     async def _invoke_websocket(self, route, arguments, future):
         metadata = arguments["__bessemer_request__"]
         request = Request(metadata, app=getattr(route, "app", None) or self.app)
+        if self._testclient is not None:
+            self._testclient.bind(request, websocket=True)
         claims = metadata.get("claims")
         principal = None if claims is None else Principal(claims)
         websocket = WebSocket(
             arguments["__bessemer_websocket__"], request, asyncio.get_running_loop()
         )
+        return await self._serve_socket(route, websocket, principal, future)
+
+    async def _serve_socket(self, route, websocket, principal, future):
+        if self._telemetry is not None:
+            path = self.app.root_path + route.declaration["path"]
+            with self._telemetry.observe(websocket, path, websocket=True):
+                return await self._websocket_session(
+                    route, websocket, principal, future
+                )
+        return await self._websocket_session(route, websocket, principal, future)
+
+    async def _finish_socket(self, route, websocket, stack, failure, future):
+        # As with an async with block, an exception from a dependency's
+        # finalizer replaces the one passed to it. Dispatch only after unwind.
+        try:
+            suppressed = await self._finish_exit(
+                stack.unwind(), failure, context=future._context
+            )
+        except Exception as error:  # noqa: BLE001 -- Run the registered handler.
+            failure = error
+        else:
+            if suppressed:
+                return
+        if failure is not None and not isinstance(failure, asyncio.CancelledError):
+            await self._websocket_error(route, websocket, failure, future)
+
+    async def _websocket_session(self, route, websocket, principal, future):
+        request = websocket.request
         background = BackgroundTasks()
         token = current_request.set(request)
-        stack = AsyncExitStack()
+        stack = DependencyStack()
         failure: BaseException | None = None
         try:
             resolver = self._resolver(
-                route, {}, request, background, stack, future, principal
+                route,
+                {},
+                request,
+                background,
+                stack,
+                future,
+                principal,
+                resolver_type=_WebSocketResolver,
             )
-            resolver.websocket = websocket
-            for binding in route.before:
-                await resolver.binding(binding)
-            plan = route.plan
-            arguments = await resolver.arguments_for(plan)
-            if plan.kind == "async":
-                # As _execute_plan, without its frame on the session's await
-                # chain, which every received message resumes.
-                if future is not None:
-                    future._raise_if_cancel_requested()
-                await plan.call(**arguments)
-            else:
-                await self._execute_plan(plan, arguments, stack, future)
-            for task in background._tasks:
-                if task.kind == "async":
-                    await task.call(*task.args, **task.kwargs)
-                else:
-                    result = await self._call_sync(
-                        task.call, task.args, task.kwargs, None
-                    )
-                    await self._await_result(result, None)
-        except WebSocketDisconnect as error:
-            # The peer left before the handler finished; dependencies unwind
-            # through their error path. A handler that catches the disconnect
-            # itself completes normally.
-            failure = error
+            arguments = await self._websocket_arguments(route, resolver, websocket)
+            await self._execute_plan(route.plan, arguments, stack, future)
+            if stack.function is not None:
+                await self._finish_exit(stack.function, None, context=future._context)
+            await self._run_tasks(background._tasks, None)
         except asyncio.CancelledError as error:
             # Worker shutdown: tell the peer the server is going away.
             failure = error
             if websocket.accepted:
-                websocket._channel.close(1001, "")
+                await self._close_socket(websocket, 1001)
             raise
-        except HTTPException as error:
-            # Before accept this denies the handshake with 403. Dependencies
-            # still unwind through their error path, as for HTTP routes.
+        except (WebSocketRequestValidationError, WebSocketException) as error:
+            self._record_validation(route, error, "WS")
             failure = error
-            websocket._channel.close(1008, "")
-        except WebSocketException as error:
-            # FastAPI's explicit close; before accept it denies the handshake.
-            failure = error
-            websocket._channel.close(error.code, error.reason)
         except BaseException as error:  # noqa: BLE001 -- A session must not terminate the shared loop.
             failure = error
-            _log_unhandled(
-                "Unhandled %s in WebSocket %s", error, route.declaration["path"]
-            )
-            websocket._channel.close(1011, "")
         finally:
             try:
-                await self._finish_exit(stack, failure, context=future._context)
+                await self._finish_socket(route, websocket, stack, failure, future)
             except BaseException as error:  # noqa: BLE001 -- A session must not terminate the shared loop.
                 # A failed dependency finalizer must not look like a clean
                 # close to the peer.
@@ -3619,7 +3862,7 @@ class Worker:
                     error,
                     route.declaration["path"],
                 )
-                websocket._channel.close(1011, "")
+                await self._close_socket(websocket, 1011)
             finally:
                 current_request.reset(token)
         return 200, None
@@ -3651,6 +3894,7 @@ class Worker:
         except asyncio.CancelledError:
             raise
         except BaseException as handler_error:  # noqa: BLE001 -- An exception handler must not terminate the shared loop.
+            _testclient_error(request, handler_error)
             _log_unhandled(
                 "Unhandled %s in an application exception handler", handler_error
             )

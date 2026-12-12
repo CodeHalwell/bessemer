@@ -2,7 +2,45 @@
 
 from __future__ import annotations
 
+import asyncio
+from contextlib import AsyncExitStack
+from dataclasses import dataclass
 from typing import Any
+from weakref import WeakKeyDictionary
+
+
+@dataclass(frozen=True, eq=False)
+class DependencyLimit:
+    """One limit per declaration and running event loop."""
+
+    maximum: int
+
+    def semaphore(self) -> asyncio.BoundedSemaphore:
+        loop = asyncio.get_running_loop()
+        limits = getattr(loop, "_bessemer_dependency_limits", None)
+        if limits is None:
+            limits = loop._bessemer_dependency_limits = WeakKeyDictionary()
+        if self not in limits:
+            limits[self] = asyncio.BoundedSemaphore(self.maximum)
+        return limits[self]
+
+
+class DependencyStack(AsyncExitStack):
+    """Exit function resources before streaming or running background work."""
+
+    function: AsyncExitStack | None = None
+    after_response = False
+
+    def function_stack(self) -> AsyncExitStack:
+        if self.function is None:
+            self.function = AsyncExitStack()
+        return self.function
+
+    def unwind(self) -> AsyncExitStack:
+        if self.function is not None:
+            self.push_async_exit(self.function)
+            self.function = None
+        return self
 
 
 class DependencyResolver:
@@ -30,8 +68,6 @@ class DependencyResolver:
         self.background = background
         self.principal = principal
         self.websocket = None
-        # ``invoke(plan, arguments, stack, future)`` runs a callable plan;
-        # plain async dependencies are awaited here directly.
         self.invoke = invoke
         self.future = future
         self.request_stack = request_stack
@@ -63,7 +99,7 @@ class DependencyResolver:
 
             return SecurityScopes(list(binding.scopes))
         if binding.kind == "dependency":
-            return await self.resolve(binding.dependency, use_cache=binding.use_cache)
+            return await self._dependency(binding)
         raise RuntimeError("unknown compiled argument binding")
 
     async def arguments_for(self, plan) -> dict[str, Any]:
@@ -75,37 +111,62 @@ class DependencyResolver:
             if kind == "input":
                 arguments[binding.name] = self.arguments[binding.key]
             elif kind == "dependency":
-                arguments[binding.name] = await self.resolve(
-                    binding.dependency, use_cache=binding.use_cache
-                )
+                arguments[binding.name] = await self._dependency(binding)
             else:
                 arguments[binding.name] = await self.binding(binding)
         return arguments
 
-    async def resolve(self, dependency_id: int, *, use_cache: bool = True):
+    def _dependency(self, binding):
+        plan = self.route.dependencies[binding.dependency]
+        if plan.kind in {"generator", "async_generator"} and (
+            binding.scope == "request"
+            or binding.scope is None
+            and binding.concurrency is not None
+        ):
+            self.request_stack.after_response = True
+        return self.resolve(
+            binding.dependency,
+            use_cache=binding.use_cache,
+            limit=binding.concurrency,
+        )
+
+    async def resolve(
+        self,
+        dependency_id: int,
+        *,
+        use_cache: bool = True,
+        limit: DependencyLimit | None = None,
+    ):
         plan = self.route.dependencies[dependency_id]
         application = plan.scope == "app"
         cache = self.app_cache if application else self.cache
         # Application dependencies are shared per App: a mounted app's state
         # is its own, so the same callable gets its own instance there.
-        key = (id(self.state), plan.key) if application else dependency_id
+        key = (id(self.state), plan.key) if application else plan.request_key
         if use_cache and key in cache:
+            for binding in plan.refresh:
+                await self.binding(binding)
             return cache[key]
         if dependency_id in self.resolving:
             raise RuntimeError("compiled dependency graph contains a cycle")
         self.resolving.add(dependency_id)
         try:
             arguments = await self.arguments_for(plan)
-            if plan.kind == "async":
-                future = self.future
-                if future is not None:
-                    future._raise_if_cancel_requested()
-                value = await plan.call(**arguments)
-            else:
-                stack = self.app_stack if application else self.request_stack
-                value = await self.invoke(plan, arguments, stack, self.future)
-            if use_cache:
-                cache[key] = value
+            value = await self._invoke(plan, arguments, limit)
+            cache.setdefault(key, value)
             return value
         finally:
             self.resolving.remove(dependency_id)
+
+    async def _invoke(self, plan, arguments, limit):
+        stack = self.app_stack if plan.scope == "app" else self.request_stack
+        if plan.kind in {"generator", "async_generator"}:
+            if plan.scope == "function":
+                stack = self.request_stack.function_stack()
+            if limit is not None:
+                # LIFO cleanup releases capacity only after the generator exits.
+                await stack.enter_async_context(limit.semaphore())
+        elif limit is not None:
+            async with limit.semaphore():
+                return await self.invoke(plan, arguments, stack, self.future)
+        return await self.invoke(plan, arguments, stack, self.future)

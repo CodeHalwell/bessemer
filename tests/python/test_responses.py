@@ -62,6 +62,12 @@ class ResponseTests(unittest.TestCase):
             JSONResponse({"count": 2}, status_code=202).to_native()[::3], (202, "json")
         )
 
+    def test_none_is_empty_for_byte_and_text_responses_only(self):
+        for cls in (Response, PlainTextResponse, HTMLResponse):
+            with self.subTest(cls=cls):
+                self.assertEqual(cls(None).to_native()[1], b"")
+        self.assertEqual(JSONResponse(None).body, b"null")
+
     def test_unsafe_response_headers_are_rejected_at_creation_and_mutation(self):
         invalid = [
             ("X-Trace\r\nInjected", "one"),
