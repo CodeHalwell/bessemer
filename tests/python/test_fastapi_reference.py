@@ -22,9 +22,13 @@ reference_installed = (
 )
 
 if os.environ.get("BESSEMER_REQUIRE_FASTAPI") == "1" and (
-    not reference_installed or not find_spec("httpx2")
+    not reference_installed
+    or not find_spec("httpx2")
+    or not find_spec("email_validator")
 ):
-    raise RuntimeError("FastAPI comparison dependencies are required")
+    raise RuntimeError(
+        "FastAPI comparison requires fastapi, python-multipart, httpx2 and email-validator"
+    )
 
 
 class BessemerContract(unittest.TestCase):
