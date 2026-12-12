@@ -1,11 +1,36 @@
 # Candidate evidence
 
+## 12 December 2026 local 1.1.0 build
+
+The local build uses `10a20e5` with the 1.1.0 version and documentation
+changes. Maturin 1.16.0 built the macOS arm64 wheel for CPython 3.13.18
+with Rust 1.92.0, the release profile and locked Cargo dependencies.
+
+| Local artifact | SHA-256 |
+| --- | --- |
+| `bessemer-1.1.0-cp313-cp313-macosx_11_0_arm64.whl` | `0f2d0206f509e7451b1d4cec066a305dac8d84174f2babfc76d625d074655486` |
+
+- The release check accepted `v1.1.0` and generated stable release notes.
+  The wheel metadata, file checksums and installed modules matched the build.
+- All nine release tests and 100 focused tests passed with the installed
+  wheel. The latter covered dependency limits and cleanup, form binding,
+  application migrations, generators, hosted ASGI, imports, OpenAPI and
+  WebSocket behaviour with FastAPI 0.165.0 and Starlette 1.7.0 installed.
+- The README application served native health, returned the expected typed
+  response and a 422 for an invalid quantity, generated its OpenAPI document
+  and shut down cleanly.
+
+The [release workflow](../.github/workflows/release.yml) must still qualify
+the source distribution and ten wheels for this version. The
+[12 December GCP measurements](production-readiness.md#gcp-comparison-of-the-local-build)
+belong to the earlier development build.
+
 ## 11 December 2026 review builds before the rebase
 
 These historical artifacts contain the working-tree changes on top
 of `d433f4b8e2d29d38df63f89eb832e779de7f2abc` and still identify as
 `1.0.0rc13`. These hashes apply only to the review builds. The fixes were later
-rebased onto the tagged 1.0.0 release. The next patch needs its own checks.
+rebased onto the tagged 1.0.0 release.
 
 The Linux x86-64 wheels below were built with Rust 1.92.0, locked Cargo
 dependencies, Maturin 1.16.0 and the release profile. Their platform tag

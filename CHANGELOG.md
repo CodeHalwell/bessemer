@@ -9,8 +9,41 @@ package). Detailed test evidence for each candidate lives in
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-12
+
+Bessemer apps can now run on an external asyncio ASGI server. Install
+`bessemer[asgi]` for that option. The native `bessemer run` command
+continues to work without the extra.
+
+### Added
+
+- Serve HTTP and WebSocket routes through ASGI, including lifespan events,
+  middleware and dependency overrides.
+- Use Pydantic models for query, header, cookie and form parameters. Generate
+  named OpenAPI schemas for client tools with
+  `generate_unique_id_function=bessemer.utils.generate_unique_id`.
+- Stream JSON Lines or server-sent events from generator routes. WebSocket
+  handlers can send an HTTP denial before accepting a connection.
+- Limit concurrent calls to a dependency per event loop with
+  `Depends(max_concurrency=...)` or `Security(max_concurrency=...)`.
+
+### Upgrading from 1.0.0
+
+- A yield dependency with `scope="function"` now closes when the handler
+  returns. Use `scope="request"` if a stream or background task needs the
+  resource after the handler returns.
+- Empty scalar form fields now use their default or return 422 if required.
+  For repeated fields, scalar parameters take the last value. Use a list
+  to receive all values.
+- See the [FastAPI migration guide](https://github.com/CodeHalwell/bessemer/blob/v1.1.0/docs/fastapi-parity.md)
+  for supported imports and remaining differences.
+
 ### Fixed
 
+- On external ASGI servers, middleware body reads count towards the request
+  deadline. Disconnects release capacity after cancellation cleanup.
+- CORS preflight runs before native route matching. WebSocket handshakes
+  respect dependency order and registered HTTP exception handlers.
 - HTTP/1 writers flush pending TLS data before reporting delivery. Declined
   upgrades run queued tasks after a successful response.
 - Synchronous yield dependencies can exit when the handler pool is saturated.

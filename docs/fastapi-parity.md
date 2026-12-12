@@ -428,8 +428,10 @@ converters, embedded bodies and the `FastAPI` alias
    compared an optimised local build against the published wheel on
    standard and free-threaded Python. Repeat the 256-model response
    measurement with longer rounds to investigate the free-threaded
-   single-worker change. The four Windows supervisor tests still need
-   a Windows run.
+   single-worker change. All four Windows supervisor tests passed on
+   [Python 3.12](https://github.com/CodeHalwell/bessemer/actions/runs/48992594719/job/150690343503)
+   and [3.13](https://github.com/CodeHalwell/bessemer/actions/runs/48992594719/job/150690343530)
+   at `a8e76e6`, before the 1.1.0 version bump.
 
 Keep the existing protections against debug tracebacks, credentialed
 wildcard origins and static files outside the configured tree.
