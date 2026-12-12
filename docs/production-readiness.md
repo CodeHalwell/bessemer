@@ -1,10 +1,9 @@
 # Production readiness — tested checkpoints
 
 Bessemer now has a bounded application runtime and process supervisor.
-Bessemer 1.0.0 is the stable release of its frozen public API (see
-[1.0 release scope](#10-release-scope)). The original specification is
-broader than this implementation, and formal performance acceptance is
-still open.
+Bessemer 1.0.0 established the [1.x public API](#10-release-scope).
+The original specification is broader than this implementation, and
+formal performance acceptance is still open.
 
 The six-hour engineering push started on 4 November 2026 at 09:48 UTC. This
 record tracks tested checkpoints rather than treating newly written code as
@@ -39,6 +38,19 @@ does not depend on a conversation remaining available.
 Python application routes remain Tier 2. Native health, static documentation and
 native control rejections do not execute a Python handler. The specified Tier 1
 batching/native coroutine path and its performance targets are not qualified.
+
+## 12 December 2026 preparation for 1.1.0
+
+The 1.1.0 build starts from `10a20e5`. It includes the delivery and cleanup
+fixes from [#163](https://github.com/CodeHalwell/bessemer/pull/163) and the
+FastAPI migration and lifecycle changes from
+[#165](https://github.com/CodeHalwell/bessemer/pull/165). The
+[upgrade notes](../CHANGELOG.md#110---2026-12-12) cover form binding and
+dependency cleanup. The [candidate evidence](release-evidence.md) separates
+local package checks from the cross-platform release workflow.
+
+The GCP results below compare two builds labelled 1.0.0. The 1.1.0
+release artifacts have no separate performance measurements.
 
 ## 12 December 2026 application migrations and request lifecycle
 
@@ -87,7 +99,10 @@ io_uring regressions also passed on Linux.
 The forced asyncio tests passed separately on both Linux builds. The
 timing-dependent GIL test skipped in the 3.13 Linux run and passed on
 its own. Together these runs exercised 1,759 of the 1,763 distinct
-Python tests. The four remaining supervisor tests require Windows.
+Python tests. The remaining four supervisor tests subsequently passed
+in Windows virtual environments on [Python 3.12](https://github.com/CodeHalwell/bessemer/actions/runs/48992594719/job/150690343503)
+and [3.13](https://github.com/CodeHalwell/bessemer/actions/runs/48992594719/job/150690343530)
+at `a8e76e6`.
 Two startup timing tests failed in an earlier macOS run during concurrent
 builds. Both passed in the final complete `scripts/check.sh` run, as did
 Ruff, Clippy, formatting and shell syntax checks.
