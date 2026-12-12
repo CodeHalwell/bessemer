@@ -7,9 +7,10 @@ handlers with decorators, type hints, and ordinary Python functions.
 Bessemer runs the HTTP server and worker supervisor, with native routing,
 input parsing, and JSON encoding on supported request paths.
 
-On a typed path/query route with one pinned Linux worker, **Bessemer RC14
-served 13.59× as many requests per second as FastAPI** on standard Python and
-**13.14×** on free-threaded Python. [GCP benchmark report](https://github.com/CodeHalwell/bessemer/blob/c52aeb659514ec3be0636ddc9cca1c3431c141e9/benchmarks/results/2026-12-09/gcp-rc14-published/report.md)
+With one Linux worker, the Bessemer development build served **13.83× as
+many requests per second as FastAPI** on standard Python and **13.59×** on
+free-threaded Python for a typed path and query route.
+[Full GCP benchmark report](https://github.com/CodeHalwell/bessemer/blob/7850e70bf78354cea3bbee5f0a5de39c535d099a/benchmarks/results/2026-12-12/gcp-parity/report.md)
 
 ## Quick start
 
@@ -53,52 +54,55 @@ runtime serves `/healthz` directly in Rust. [Application API](https://github.com
 
 ## Performance
 
-Bessemer 1.0.0 is built from the same runtime source as the RC14 release
-candidate. These figures were measured on the published RC14 wheels and have
-not been repeated on the 1.0.0 wheels.
+On 12 December 2026 we compared the Bessemer development build with the
+published **Bessemer 1.0.0** wheels, FastAPI 0.165.0 on Uvicorn and native
+Rust Axum 0.8.9. The server and load generator ran on separate Google Cloud
+VMs. Each Python server used one process per assigned CPU. Axum used one
+process with one Tokio worker thread per assigned CPU.
 
-We ran the published Bessemer RC14 and RC13 Linux x86-64 wheels alongside
-FastAPI 0.165.0 with Uvicorn, uvloop and httptools. All three used the same GCP
-C3 server and a separate load generator. Across 11 workloads, all 396 scored
-samples qualified and served 71,663,385 timed HTTP 200 responses with zero HTTP
-or transport failures.
-
-The tables show median successful replies per second with **four pinned workers**.
-Each throughput comparison is the median of three ratios, one from each round.
+The tables show median **HTTP 200 replies per second**. Each comparison
+uses the median of three within-round ratios, which can differ from dividing
+the displayed rates. The last column compares this build with PyPI 1.0.0.
 
 ### Standard CPython 3.14.7
 
-| Workload | RC14 replies/s | FastAPI replies/s | RC14 / FastAPI | RC14 vs RC13 |
-| --- | ---: | ---: | ---: | ---: |
-| Small JSON | 254,616 | 43,248 | 5.89× | −1.0% |
-| Typed path and query | 254,899 | 33,807 | 7.54× | +0.1% |
-| 20-item typed JSON echo | 150,889 | 25,664 | 5.86× | −0.6% |
-| 1,000-item typed JSON echo | 6,796 | 1,965 | 3.46× | +0.2% |
-| 256-model response | 85,019 | 13,657 | 6.23× | −1.8% |
+| Workload | CPUs | Bessemer | FastAPI | Axum | vs FastAPI | vs Axum | vs 1.0.0 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Typed path and query | 1 | 121,745 | 8,805 | 148,612 | 13.83× | 0.819× | +2.6% |
+| Typed path and query | 4 | 227,106 | 33,596 | 228,143 | 6.76× | 0.998× | +1.2% |
+| Small JSON | 4 | 233,863 | 42,959 | 233,082 | 5.46× | 1.005× | +0.5% |
+| 20-item JSON echo | 4 | 149,607 | 25,660 | 88,796 | 5.82× | 1.654× | +0.5% |
+| 1,000-item JSON echo | 4 | 6,822 | 1,960 | 4,708 | 3.47× | 1.449× | +1.0% |
+| 256-model response | 4 | 86,832 | 13,646 | 61,131 | 6.37× | 1.414× | +2.8% |
+| Inline CPU checksum | 4 | 1,779 | 1,720 | 17,831 | 1.03× | 0.100× | +0.1% |
 
 ### Free-threaded CPython 3.14.7t
 
-| Workload | RC14 replies/s | FastAPI replies/s | RC14 / FastAPI | RC14 vs RC13 |
-| --- | ---: | ---: | ---: | ---: |
-| Small JSON | 254,491 | 42,323 | 6.04× | +0.5% |
-| Typed path and query | 252,024 | 32,635 | 7.72× | +1.5% |
-| 20-item typed JSON echo | 141,465 | 23,389 | 6.05× | −0.8% |
-| 1,000-item typed JSON echo | 5,959 | 1,792 | 3.32× | −2.1% |
-| 256-model response | 74,004 | 9,664 | 7.64× | +2.2% |
+| Workload | CPUs | Bessemer | FastAPI | Axum | vs FastAPI | vs Axum | vs 1.0.0 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Typed path and query | 1 | 115,814 | 8,522 | 148,762 | 13.59× | 0.795× | −1.2% |
+| Typed path and query | 4 | 232,174 | 32,482 | 234,991 | 7.15× | 0.972× | +1.9% |
+| Small JSON | 4 | 229,347 | 41,928 | 237,842 | 5.47× | 0.982× | −0.0% |
+| 20-item JSON echo | 4 | 140,403 | 23,224 | 90,373 | 6.03× | 1.554× | +0.8% |
+| 1,000-item JSON echo | 4 | 6,024 | 1,787 | 4,748 | 3.38× | 1.269× | +3.2% |
+| 256-model response | 4 | 72,767 | 9,650 | 61,337 | 7.54× | 1.181× | −0.8% |
+| Inline CPU checksum | 4 | 1,623 | 1,559 | 17,835 | 1.04× | 0.091× | −0.3% |
 
-RC14 throughput was within 3% of RC13 in 42 of 44 configurations. The largest
-drop was the synchronous CPU checksum on four standard workers. Throughput fell
-7.7% and p99 latency rose 16.5%, although one of the three rounds gained
-throughput. With one free-threaded worker and 16 clients, the 256-model response
-gained 3.6% throughput across the paired rounds.
+With four workers, Bessemer reached **99.8% of Axum throughput** on the
+typed route with standard Python and **97.2%** with free-threaded Python.
+On the CPU checksum, the Python handlers reached about a tenth of the
+throughput of the compiled Rust handler.
 
-The gap to FastAPI varied by workload. With four workers, the CPU checksums
-reached 1.03–1.09× FastAPI throughput. The 256 KiB download reached 1.00× on
-standard Python and 1.01× on free-threaded Python.
-[Full report and chart](https://github.com/CodeHalwell/bessemer/blob/c52aeb659514ec3be0636ddc9cca1c3431c141e9/benchmarks/results/2026-12-09/gcp-rc14-published/report.md) ·
-[Throughput and p99 matrix](https://github.com/CodeHalwell/bessemer/blob/c52aeb659514ec3be0636ddc9cca1c3431c141e9/benchmarks/results/2026-12-09/gcp-rc14-published/matrix.md) ·
-[Per-sample data](https://github.com/CodeHalwell/bessemer/blob/c52aeb659514ec3be0636ddc9cca1c3431c141e9/benchmarks/results/2026-12-09/gcp-rc14-published/samples.csv) ·
-[Reproduce the benchmark](https://github.com/CodeHalwell/bessemer/blob/c52aeb659514ec3be0636ddc9cca1c3431c141e9/benchmarks/results/2026-12-09/gcp-rc14-published/reproduction.md)
+Across 11 workloads, all 528 scored observations qualified. They recorded
+98,556,806 successful responses with no HTTP or transport errors. Compared
+with Bessemer 1.0.0, median throughput changes ranged from −2.6% to +4.9%.
+The largest drop was the 256-model response with one free-threaded worker
+and 16 connections.
+
+[Full report](https://github.com/CodeHalwell/bessemer/blob/7850e70bf78354cea3bbee5f0a5de39c535d099a/benchmarks/results/2026-12-12/gcp-parity/report.md) ·
+[Throughput and p99 latency](https://github.com/CodeHalwell/bessemer/blob/7850e70bf78354cea3bbee5f0a5de39c535d099a/benchmarks/results/2026-12-12/gcp-parity/matrix.md) ·
+[Per-sample data](https://github.com/CodeHalwell/bessemer/blob/7850e70bf78354cea3bbee5f0a5de39c535d099a/benchmarks/results/2026-12-12/gcp-parity/samples.csv) ·
+[Reproduce the benchmark](https://github.com/CodeHalwell/bessemer/blob/7850e70bf78354cea3bbee5f0a5de39c535d099a/benchmarks/results/2026-12-12/gcp-parity/reproduction.md)
 
 ## Coming from FastAPI
 
@@ -160,6 +164,7 @@ API for 1.x, and later 1.x releases only add to it. Source builds require Rust
 
 - [Application API and production example](https://github.com/CodeHalwell/bessemer/blob/main/docs/application-api.md)
 - [Container deployment and qualification](https://github.com/CodeHalwell/bessemer/blob/main/docs/deployment.md)
+- [Published RC14 against RC13 and FastAPI](https://github.com/CodeHalwell/bessemer/blob/main/benchmarks/results/2026-12-09/gcp-rc14-published/report.md)
 - [RC14 against native Axum and FastAPI on GCP](https://github.com/CodeHalwell/bessemer/blob/main/benchmarks/results/2026-12-09/gcp-rc14-axum/report.md)
 - [Previous RC13 benchmark report](https://github.com/CodeHalwell/bessemer/blob/main/benchmarks/results/2026-12-01/gcp-rc13-published/report.md)
 - [Earlier GCP benchmark with native Axum](https://github.com/CodeHalwell/bessemer/blob/main/benchmarks/results/2026-11-24/gcp-main-678e318/report.md)
@@ -175,7 +180,7 @@ From the checkout, install the native package and run the project checks.
 ```sh
 uv venv --python 3.13
 source .venv/bin/activate
-uv pip install '.[dev,pydantic]'
+uv pip install '.[dev,pydantic,asgi]'
 BESSEMER_REQUIRE_NATIVE=1 ./scripts/check.sh
 ```
 
