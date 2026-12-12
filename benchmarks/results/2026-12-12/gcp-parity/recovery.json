@@ -1,0 +1,32 @@
+{
+  "phase": "scored-ft",
+  "progress_connection_exit": 255,
+  "controller_status": "failed",
+  "streamed_samples_equal_to_completed_prefix": 240,
+  "remote_sha256": "5681896d68391b48674b9a2b04563eb7af16051978c1ecc8be047262c453d2c8",
+  "remote_bytes": 945374,
+  "matching_downloads": 2,
+  "full_sample_count": 264,
+  "validation": {
+    "smoke-standard": {
+      "planned": 44,
+      "qualified": 44,
+      "exclusions": []
+    },
+    "smoke-ft": {
+      "planned": 44,
+      "qualified": 44,
+      "exclusions": []
+    },
+    "scored-standard": {
+      "planned": 264,
+      "qualified": 264,
+      "exclusions": []
+    },
+    "scored-ft": {
+      "planned": 264,
+      "qualified": 264,
+      "exclusions": []
+    }
+  }
+}

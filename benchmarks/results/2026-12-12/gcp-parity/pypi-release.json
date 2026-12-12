@@ -1,0 +1,55 @@
+{
+  "info": {
+    "version": "1.0.0"
+  },
+  "urls": [
+    {
+      "comment_text": null,
+      "core-metadata": {
+        "sha256": "f6434d918cf44b137e9691e19a713033f72ba649998f80058d69540d17620e5d"
+      },
+      "digests": {
+        "blake2b_256": "65b9964c98d3ea8080127f68a6f5dac6719e5032f1b4cc7ab4885225ab04bad5",
+        "md5": "430a9d0799808cbddd05d1c2a249c792",
+        "sha256": "925155b5da898804460e13087e5178f323be32ccdd3d36aba8b18c67a905af70"
+      },
+      "downloads": -1,
+      "filename": "bessemer-1.0.0-cp314-cp314-manylinux_2_28_x86_64.whl",
+      "has_sig": false,
+      "md5_digest": "430a9d0799808cbddd05d1c2a249c792",
+      "packagetype": "bdist_wheel",
+      "python_version": "cp314",
+      "requires_python": ">=3.12",
+      "size": 4077664,
+      "upload_time": "2026-12-09T21:48:26",
+      "upload_time_iso_8601": "2026-12-09T21:48:26.198267Z",
+      "url": "https://files.pythonhosted.org/packages/65/b9/964c98d3ea8080127f68a6f5dac6719e5032f1b4cc7ab4885225ab04bad5/bessemer-1.0.0-cp314-cp314-manylinux_2_28_x86_64.whl",
+      "yanked": false,
+      "yanked_reason": null
+    },
+    {
+      "comment_text": null,
+      "core-metadata": {
+        "sha256": "f6434d918cf44b137e9691e19a713033f72ba649998f80058d69540d17620e5d"
+      },
+      "digests": {
+        "blake2b_256": "aa88f2de41dd600ce09b1ed6cbca8ebfb648acb6d6377bc82b30ade5b97c64d8",
+        "md5": "b2aab203b34b9e9e8e0017f550ce4c8e",
+        "sha256": "a0b4609e89c66bd4c63b12f2907aff95c984e22a4ba8c37d56310c9a8e9320b1"
+      },
+      "downloads": -1,
+      "filename": "bessemer-1.0.0-cp314-cp314t-manylinux_2_28_x86_64.whl",
+      "has_sig": false,
+      "md5_digest": "b2aab203b34b9e9e8e0017f550ce4c8e",
+      "packagetype": "bdist_wheel",
+      "python_version": "cp314",
+      "requires_python": ">=3.12",
+      "size": 4080970,
+      "upload_time": "2026-12-09T21:48:28",
+      "upload_time_iso_8601": "2026-12-09T21:48:28.151322Z",
+      "url": "https://files.pythonhosted.org/packages/aa/88/f2de41dd600ce09b1ed6cbca8ebfb648acb6d6377bc82b30ade5b97c64d8/bessemer-1.0.0-cp314-cp314t-manylinux_2_28_x86_64.whl",
+      "yanked": false,
+      "yanked_reason": null
+    }
+  ]
+}

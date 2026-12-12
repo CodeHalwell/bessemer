@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Bessemer · GCP comparisons</title>
+<style>
+:root{color-scheme:light;--ink:#182831;--sub:#4e6069;--hair:#ccd6db;--key:#0a645c;--paper:#f6f7f8}
+*{box-sizing:border-box}
+body{margin:0;background:var(--paper);font:16px/1.5 system-ui,-apple-system,sans-serif;color:var(--ink);font-variant-numeric:tabular-nums}
+main{max-width:1100px;margin:auto;padding:36px 32px}
+header,.split,nav{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px}
+header{border-bottom:1px solid var(--hair);padding-bottom:16px}
+strong{font-weight:650}
+h1,h2,p{margin:0}
+h1{font-size:clamp(30px,5vw,48px);letter-spacing:-.048em;font-weight:640;line-height:1.1;margin:25px 0 10px}
+h2{font-size:22px;letter-spacing:-.025em;margin-bottom:8px}
+.small,p,footer{color:var(--sub);font-size:14px}
+header strong{font-size:20px;letter-spacing:-.04em;display:flex;align-items:center;gap:9px}
+header strong:before{content:"";display:inline-block;width:18px;height:18px;border-radius:3px;background:linear-gradient(135deg,#138679 0 40%,transparent 40% 55%,var(--key) 55%)}
+nav{justify-content:flex-start;gap:20px;margin:25px 0 22px}
+label{display:grid;font-weight:550;gap:5px;font-size:13px;color:var(--sub);min-width:160px;flex:auto}
+select{appearance:auto;font:500 15px system-ui;color:var(--ink);background:white;border:1px solid #aebdc5;border-radius:6px;padding:10px 12px;min-height:42px;max-width:100%}
+section{background:white;border:1px solid var(--hair);padding:24px;border-radius:10px;margin-bottom:18px}
+#unit{font-size:14px;color:var(--sub);margin-bottom:12px}
+.bar{display:grid;grid-template-columns:170px 1fr 112px;align-items:center;gap:16px;margin:16px 0;font-size:15px}
+.rail{height:18px;background:#f2f5f6;border-radius:3px;overflow:hidden}
+.rail i{height:100%;display:block;border-radius:3px}
+.bar b{text-align:right}
+.compare{display:grid;grid-template-columns:repeat(3,1fr);margin-top:24px;padding-top:17px;border-top:1px solid var(--hair);gap:16px}
+.compare strong{display:block;font-size:27px;letter-spacing:-.025em}
+.compare div:first-child strong,.bar:first-child b{color:var(--key)}
+table{border-collapse:collapse;width:100%;font-size:14px}
+th{text-align:right;font-weight:600;font-size:13px;color:var(--sub)}
+th,td{padding:9px 10px;white-space:nowrap;border-bottom:1px solid #e5ebee;text-align:right}
+th:first-child,td:first-child{text-align:left}
+td:nth-child(3){font-weight:650}
+td button{background:none;border:0;color:var(--key);padding:2px 0;font:inherit;text-align:left;cursor:pointer}
+td button:hover{text-decoration:underline}
+tr[aria-current=true]{background:#e6f3ef}
+.scroll{overflow:auto;margin:12px 0}
+footer{padding:7px 0 24px}a{color:var(--key)}footer p{margin-bottom:10px}
+@media(max-width:720px){main{padding:20px 14px}section{padding:16px}nav{gap:10px}label{min-width:130px;width:44%}label:first-child{width:100%}select{font-size:14px;min-width:0;padding:7px}.bar{grid-template-columns:minmax(106px,33%) 1fr 66px;font-size:13px;gap:7px}.compare{grid-template-columns:1fr;gap:10px}.compare div{display:grid;grid-template-columns:1fr auto;gap:2px 8px;align-items:center}.compare strong{grid-row:span 2;grid-column:2;align-self:center}.small{font-size:13px}}
+</style>
+</head>
+<body>
+<main>
+<header><strong>Bessemer</strong><span class="small">Google Cloud · 12 December 2026</span></header>
+<h1>HTTP benchmark results</h1>
+<p>Local review build compared with the published 1.0.0 wheel, FastAPI and Rust Axum. Each case has three paired rounds.</p>
+<nav aria-label="Benchmark selection">
+<label>Workload<select id="work"></select></label>
+<label>Python<select id="abi"><option value="3.14.7">Standard 3.14.7</option><option value="3.14.7t">Free-threaded 3.14.7t</option></select></label>
+<label>Server CPUs<select id="workers"><option>1</option><option>4</option></select></label>
+<label>Metric<select id="metric"><option value="rps">Throughput</option><option value="p99">p99 latency</option></select></label>
+</nav>
+<section aria-live="polite">
+<div class="split"><h2 id="focus"></h2><span id="unit"></span></div>
+<div id="bars"></div>
+<div class="compare" id="comparisons"></div>
+</section>
+<section>
+<h2>All workloads</h2>
+<p id="context"></p>
+<div class="scroll"><table><thead><tr><th>Workload</th><th>Clients</th><th>Candidate</th><th>1.0.0</th><th>FastAPI</th><th>Axum</th><th>vs 1.0.0</th><th>/ FastAPI</th><th>/ Axum</th></tr></thead><tbody id="detail"></tbody></table></div>
+<p>Choose a workload name to show its chart. A dash means no qualified result. A fractional count indicates fewer than three qualifying pairs.</p>
+</section>
+<footer>
+<p>Bars show the median for each server. Comparisons and ranges use candidate divided by the other server in each paired round. This can give a different answer from dividing the bar values. Each Python server used one process per CPU. Axum used one process with one Tokio worker thread per CPU.</p>
+<p>Each timed interval lasted four seconds after one second of warmup. The load generator ran on its own VM. The free-threaded pass used Python with the GIL disabled. Axum used the same native executable for both passes.</p>
+<a href="report.md">Report</a> · <a href="comparison.csv">Comparison CSV</a> · <a href="samples.csv">Scored samples</a> · <a href="pairs.csv">Round pairs</a> · <a href="provenance.json">Build records</a>
+</footer>
+</main>
+<script>
+const rows=__DATA__;
+const titles=__LABELS__;
+const elements=id=>document.getElementById(id);
+const [work,abi,workers,metric]=['work','abi','workers','metric'].map(elements);
+const servers=['candidate','release','fastapi','axum'];
+const names=['Bessemer candidate','Bessemer 1.0.0','FastAPI','Axum'];
+const colours=['#0a756a','#6b8493','#927348','#414f73'];
+const val=(r,s)=>r[s+(metric.value==='rps'?'_rps':'_p99_ms')];
+const num=x=>x===''?'—':Number(x).toLocaleString('en-GB',metric.value==='rps'?{maximumFractionDigits:0}:{minimumFractionDigits:3,maximumFractionDigits:3});
+const factor=(r,s,which='ratio')=>{
+ const v=r['candidate_'+s+'_'+metric.value+'_'+which];
+ if(v==='')return '—';
+ const n=Number(v), quantity=Number(r['candidate_'+s+'_pairs']);
+ const ratio=s==='release'?(Math.abs(n-1)<0.0005?'≈0%':(n>=1?'+':'')+((n-1)*100).toFixed(1)+'%'):n.toFixed(2)+'×';
+ return ratio+(quantity<3 && which==='ratio'?' ('+quantity+'/3)':'');
+};
+function update(){
+ const group=rows.filter(r=>r.python===abi.value && r.workers===workers.value);
+ const row=group.find(r=>r.workload===work.value);
+ const values=servers.map(s=>val(row,s));
+ const max=Math.max(...values.map(Number))||1;
+ const unit=metric.value==='rps'?'Replies/s · higher is better':'p99 in ms · lower is better';
+ elements('focus').textContent=titles[row.workload]+' · '+row.clients+' clients';
+ elements('unit').textContent=unit;
+ elements('context').textContent=abi.selectedOptions[0].text+' · '+workers.value+(workers.value==='1'?' CPU':' CPUs')+' · '+unit;
+ elements('bars').innerHTML=values.map((x,i)=>'<div class="bar"><span>'+names[i]+'</span><div class="rail"><i style="width:'+(Number(x)/max*100)+'%;background:'+colours[i]+'"></i></div><b>'+num(x)+'</b></div>').join('');
+ elements('comparisons').innerHTML=servers.slice(1).map((s,i)=>'<div><span class="small">vs '+names[i+1]+'</span><strong>'+factor(row,s)+'</strong><span class="small">'+factor(row,s,'min')+' to '+factor(row,s,'max')+'</span></div>').join('');
+ elements('detail').innerHTML=group.map(r=>'<tr aria-current="'+(r.workload===row.workload)+'"><td><button type="button" value="'+r.workload+'">'+titles[r.workload]+'</button></td><td>'+r.clients+'</td>'+servers.map(s=>'<td>'+num(val(r,s))+'</td>').join('')+servers.slice(1).map(s=>'<td>'+factor(r,s)+'</td>').join('')+'</tr>').join('');
+}
+for(const r of rows.filter(r=>r.python===abi.value && r.workers===workers.value))work.add(new Option(titles[r.workload]+' · '+r.clients+' clients',r.workload));
+work.value='items';
+for (const el of [work,abi,workers,metric])el.addEventListener('change',update);
+elements('detail').addEventListener('click',e=>{
+ if(e.target.tagName!=='BUTTON')return;
+ work.value=e.target.value;
+ update();
+ work.focus();
+});
+update();
+</script>
+</body>
+</html>

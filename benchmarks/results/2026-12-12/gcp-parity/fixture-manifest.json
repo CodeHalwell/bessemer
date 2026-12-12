@@ -1,0 +1,84 @@
+{
+  "base_commit": "cc373bead52a23141119187ed0505ca4659dd27b",
+  "candidate_commit": "6df9eeb5680ab25b9a3e8a0b6ca4f381b3c952f9",
+  "files": {
+    "benchmarks/compare/axum_app/Cargo.lock": {
+      "sha256": "799be8003a94f1e8db336fb21e68479ed5eb378ccf0c71665f289fee4bd6eb87",
+      "in_base": true,
+      "executable": false
+    },
+    "benchmarks/compare/axum_app/Cargo.toml": {
+      "sha256": "0442d248d378ddc9845cf4c932d09318bd99c6cd6ae59ed6660d6d0e4098dd24",
+      "in_base": true,
+      "executable": false
+    },
+    "benchmarks/compare/axum_app/src/main.rs": {
+      "sha256": "87c3780b543365c9614fa09e84796f71da5b83c329089e9522bb0e6f41999752",
+      "in_base": true,
+      "executable": false
+    },
+    "benchmarks/compare/bessemer_app.py": {
+      "sha256": "e67e76246863c5aa22c1a92d3febe506b6065503b30c4c758a95e5d6d4e1a299",
+      "in_base": true,
+      "executable": false
+    },
+    "benchmarks/compare/candidate.tar.gz": {
+      "sha256": "da409537a7e331670848f746763b6c7e154709e3cc2ef53a42941ae8110b9b7c",
+      "in_base": false,
+      "executable": false
+    },
+    "benchmarks/compare/fastapi_app.py": {
+      "sha256": "304217158f39212b78b253b2fbf45ea3a01a781f9447a8b09e6427734de2ed4d",
+      "in_base": true,
+      "executable": false
+    },
+    "benchmarks/compare/measurement.py": {
+      "sha256": "398823bfe76dd74eb45a1fbfa9a33f0ac7d2186014bca0392efbdd1aa80bc2a0",
+      "in_base": true,
+      "executable": false
+    },
+    "benchmarks/compare/remote/bootstrap.sh": {
+      "sha256": "dcc841b7604e0267aed125e6f6274175934c68fe72c1d58cabed3a42d6f74e20",
+      "in_base": true,
+      "executable": true
+    },
+    "benchmarks/compare/remote/inspect_install.py": {
+      "sha256": "f1141ed89f0c8d2030e4f73c0417a6eb3efdce5d2d2c344d1a86fe5b2dca60c5",
+      "in_base": false,
+      "executable": false
+    },
+    "benchmarks/compare/remote/run_two_machines.sh": {
+      "sha256": "f97c1f7a43344722e1d46767d85c42fbdfd37d295c336e3774b8d414c931bb70",
+      "in_base": true,
+      "executable": true
+    },
+    "benchmarks/compare/run_compare.py": {
+      "sha256": "70c67be98076a8c7656b40519a518926f054707cd0d5f5264ef6df3745e699a1",
+      "in_base": true,
+      "executable": false
+    },
+    "benchmarks/compare/server_agent.py": {
+      "sha256": "4514c964b94ee7181643f18f23c9aeb8ead0f0aa7b11a9a8b6ec7a83e2e8a70d",
+      "in_base": true,
+      "executable": false
+    },
+    "benchmarks/compare/servers.py": {
+      "sha256": "f993c6d6cebb43f7682958df3d73af58b8da51434c6a9fa8b4fbc6409c90a7b1",
+      "in_base": true,
+      "executable": false
+    },
+    "benchmarks/compare/summarise.py": {
+      "sha256": "dea8e8de87312078e49029d6821de422f0489474edc285c833aa94f98251b64e",
+      "in_base": true,
+      "executable": false
+    },
+    "benchmarks/compare/worker_census.py": {
+      "sha256": "763111b3e3a5df05ef870d45d1a76b182c8d4cd0bd7e5a6b9bd3a04be58d27f9",
+      "in_base": false,
+      "executable": false
+    }
+  },
+  "patch_sha256": "5cee3b288417655bedb7bd90253b6a67e4ad7344fb8b2a4c6714ef76db4a2189",
+  "candidate_inputs_sha256": "d4a5cef4e48b7afa66e7941950dd31ab46a8add38f3a3fb88c46b7377bf20a01",
+  "published_wheel_inventory_sha256": "0f5ea6ce26ac01bd8578e3e76a2abe54cdff69645d89db94bf24400218c06824"
+}

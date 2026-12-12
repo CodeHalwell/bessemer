@@ -1,0 +1,87 @@
+{
+  "comparisons": 44,
+  "pairs": 792,
+  "qualified_pairs": 792,
+  "phases": {
+    "scored-standard": {
+      "planned": 264,
+      "qualified": 264,
+      "timed": {
+        "attempts": 49842734,
+        "http_200": 49842734,
+        "non_200": 0,
+        "transport": 0,
+        "failures": 0,
+        "completed": 49842734
+      },
+      "warmup": {
+        "attempts": 12303921,
+        "http_200": 12303921,
+        "non_200": 0,
+        "transport": 0,
+        "failures": 0,
+        "completed": 12303921
+      }
+    },
+    "scored-ft": {
+      "planned": 264,
+      "qualified": 264,
+      "timed": {
+        "attempts": 48714072,
+        "http_200": 48714072,
+        "non_200": 0,
+        "transport": 0,
+        "failures": 0,
+        "completed": 48714072
+      },
+      "warmup": {
+        "attempts": 11895477,
+        "http_200": 11895477,
+        "non_200": 0,
+        "transport": 0,
+        "failures": 0,
+        "completed": 11895477
+      }
+    },
+    "smoke-standard": {
+      "planned": 44,
+      "qualified": 44,
+      "timed": {
+        "attempts": 396185,
+        "http_200": 396185,
+        "non_200": 0,
+        "transport": 0,
+        "failures": 0,
+        "completed": 396185
+      },
+      "warmup": {
+        "attempts": 385760,
+        "http_200": 385760,
+        "non_200": 0,
+        "transport": 0,
+        "failures": 0,
+        "completed": 385760
+      }
+    },
+    "smoke-ft": {
+      "planned": 44,
+      "qualified": 44,
+      "timed": {
+        "attempts": 414885,
+        "http_200": 414885,
+        "non_200": 0,
+        "transport": 0,
+        "failures": 0,
+        "completed": 414885
+      },
+      "warmup": {
+        "attempts": 402076,
+        "http_200": 402076,
+        "non_200": 0,
+        "transport": 0,
+        "failures": 0,
+        "completed": 402076
+      }
+    }
+  }
+}
